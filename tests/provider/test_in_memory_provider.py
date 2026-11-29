@@ -97,6 +97,34 @@ async def test_should_resolve_boolean_flag_from_in_memory():
 
 
 @pytest.mark.asyncio
+async def test_should_return_default_for_disabled_flag():
+    context_evaluator = MagicMock()
+    provider = InMemoryProvider(
+        {
+            "Key": InMemoryFlag(
+                "true",
+                {"true": True, "false": False},
+                state=InMemoryFlag.State.DISABLED,
+                context_evaluator=context_evaluator,
+            )
+        }
+    )
+
+    flag_sync = provider.resolve_boolean_details(flag_key="Key", default_value=False)
+    flag_async = await provider.resolve_boolean_details_async(
+        flag_key="Key", default_value=False
+    )
+
+    assert flag_sync == flag_async
+    for flag in (flag_sync, flag_async):
+        assert flag.value is False
+        assert flag.reason == Reason.DISABLED
+        assert flag.variant is None
+        assert flag.error_code is None
+    context_evaluator.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_should_resolve_integer_flag_from_in_memory():
     # Given
     provider = InMemoryProvider(
