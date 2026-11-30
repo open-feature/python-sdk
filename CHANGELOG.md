@@ -1,7 +1,14 @@
 # Changelog
 
-## [0.10.1](https://github.com/open-feature/python-sdk/compare/v0.10.0...v0.10.1) (2026-11-30)
+## [0.11.0](https://github.com/open-feature/python-sdk/compare/v0.10.0...v0.11.0) (2026-11-30)
 
+
+### ⚠ BREAKING CHANGES
+
+* reject boolean values for integer flags ([#621](https://github.com/open-feature/python-sdk/issues/621))
+
+> [!IMPORTANT]
+> Integer flag evaluations (`get_integer_value()`, `get_integer_details()` and their async variants) no longer accept boolean values. Python's `bool` is a subclass of `int`, so a boolean variant used to be returned as is; it now returns the default value with a `TYPE_MISMATCH` error. Also, async evaluations that hit a `TYPE_MISMATCH` now return the default value instead of the mismatched one, matching the sync methods.
 
 ### 🐛 Bug Fixes
 
