@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import threading
 import typing
@@ -638,6 +639,16 @@ class OpenFeatureClient:
 
             return flag_evaluation
 
+        except asyncio.CancelledError:
+            # Cancellation must propagate, but finally hooks still need details.
+            flag_evaluation = FlagEvaluationDetails(
+                flag_key=flag_key,
+                value=default_value,
+                reason=Reason.ERROR,
+                error_code=ErrorCode.GENERAL,
+                error_message="Flag evaluation was cancelled",
+            )
+            raise
         except OpenFeatureError as err:
             error_hooks(flag_type, err, reversed_merged_hooks_and_context, hook_hints)
             flag_evaluation = FlagEvaluationDetails(
