@@ -627,6 +627,7 @@ class OpenFeatureClient:
                 error_hooks(
                     flag_type, err, reversed_merged_hooks_and_context, hook_hints
                 )
+                flag_evaluation.value = default_value
                 return flag_evaluation
 
             after_hooks(
@@ -946,7 +947,7 @@ class OpenFeatureClient:
         if err := _typecheck_flag_value(value=resolution.value, flag_type=flag_type):
             return FlagEvaluationDetails(
                 flag_key=flag_key,
-                value=resolution.value,
+                value=default_value,
                 reason=Reason.ERROR,
                 error_code=err.error_code,
                 error_message=err.error_message,
