@@ -38,8 +38,10 @@ class ProviderRegistry:
         with self._lock:
             old_provider = self._providers.get(domain)
             self._providers[domain] = provider
-            already_bound = provider is self._default_provider or any(
-                p is provider for d, p in self._providers.items() if d != domain
+            already_bound = (
+                provider is old_provider
+                or provider is self._default_provider
+                or any(p is provider for d, p in self._providers.items() if d != domain)
             )
             if not already_bound:
                 needs_init = True
