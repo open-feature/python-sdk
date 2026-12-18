@@ -514,3 +514,75 @@ def test_set_provider_swallows_error_and_emits_provider_error_event():
     # Then: error event fired, exception was not propagated
     assert error_fired.wait(timeout=2), "PROVIDER_ERROR event was never fired"
     spy.on_error.assert_called_once()
+
+
+class _EventOwningProvider(NoOpProvider):
+    emits_lifecycle_events: bool = True
+
+    def __init__(self, emit_fn) -> None:
+        self._emit_fn = emit_fn
+
+    def initialize(self, evaluation_context: EvaluationContext) -> None:
+        self._emit_fn(self, evaluation_context)
+
+
+def test_self_emitting_provider_fires_ready_handler_once_and_updates_status_before_handler():
+    """Requirement 2.8.2 & 5.3.5: opted-in provider updates status before handler and avoids duplicate READY."""
+    observed_statuses: list[ProviderStatus] = []
+    ready_done = threading.Event()
+    client = get_client()
+
+    def on_ready(_details: EventDetails) -> None:
+        observed_statuses.append(client.get_provider_status())
+        ready_done.set()
+
+    add_handler(ProviderEvent.PROVIDER_READY, on_ready)
+    # Wait for initial default NoOpProvider immediate READY callback, then reset.
+    assert ready_done.wait(timeout=2)
+    ready_done.clear()
+    observed_statuses.clear()
+
+    provider = _EventOwningProvider(
+        lambda prov, _ctx: prov.emit_provider_ready(ProviderEventDetails())
+    )
+    set_provider_and_wait(provider)
+
+    assert ready_done.wait(timeout=2)
+    # Give executor a moment in case a buggy duplicate READY was submitted.
+    time.sleep(0.05)
+    assert observed_statuses == [ProviderStatus.READY]
+    assert client.get_provider_status() == ProviderStatus.READY
+
+
+def test_self_emitting_provider_fires_error_handler_once_without_synthetic_duplicate():
+    """Requirement 2.8.3: opted-in provider emitting ERROR and raising fires handler exactly once."""
+    observed: list[tuple[ProviderStatus, str | None, ErrorCode | None]] = []
+    error_done = threading.Event()
+    client = get_client()
+
+    def on_error(details: EventDetails) -> None:
+        observed.append(
+            (client.get_provider_status(), details.message, details.error_code)
+        )
+        error_done.set()
+
+    add_handler(ProviderEvent.PROVIDER_ERROR, on_error)
+
+    def fail_init(prov: _EventOwningProvider, _ctx: EvaluationContext) -> None:
+        prov.emit_provider_error(
+            ProviderEventDetails(
+                message="init failed cleanly",
+                error_code=ErrorCode.PROVIDER_FATAL,
+            )
+        )
+        raise ProviderFatalError("init failed cleanly")
+
+    provider = _EventOwningProvider(fail_init)
+    with pytest.raises(ProviderFatalError):
+        set_provider_and_wait(provider)
+
+    assert error_done.wait(timeout=2)
+    time.sleep(0.05)
+    assert observed == [
+        (ProviderStatus.FATAL, "init failed cleanly", ErrorCode.PROVIDER_FATAL)
+    ]

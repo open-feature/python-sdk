@@ -1,12 +1,16 @@
+import logging
 import threading
 import time
 from unittest.mock import Mock
 
 import pytest
 
-from openfeature.exception import GeneralError, ProviderFatalError
-from openfeature.provider import ProviderStatus
+from openfeature.evaluation_context import EvaluationContext
+from openfeature.event import ProviderEvent, ProviderEventDetails
+from openfeature.exception import ErrorCode, GeneralError, ProviderFatalError
+from openfeature.provider import Metadata, ProviderStatus
 from openfeature.provider._registry import ProviderRegistry
+from openfeature.provider.in_memory_provider import InMemoryProvider
 from openfeature.provider.no_op_provider import NoOpProvider
 
 
@@ -424,3 +428,172 @@ def test_stale_shutdown_does_not_clobber_re_registered_provider():
         "stale shutdown of A clobbered the fresh registration's status"
     )
     provider_a.detach.assert_not_called()
+
+
+class _SelfEmittingStubProvider(NoOpProvider):
+    """Test stub where subclass defines initialize() and emits lifecycle events."""
+
+    emits_lifecycle_events: bool = True
+
+    def __init__(self, init_fn) -> None:
+        self._init_fn = init_fn
+
+    def get_metadata(self) -> Metadata:
+        return Metadata(name="Self-Emitting Stub")
+
+    def initialize(self, evaluation_context: EvaluationContext) -> None:
+        self._init_fn(self, evaluation_context)
+
+
+class _LegacyInitStubProvider(NoOpProvider):
+    """Test stub simulating a pre-v0.9.0 provider relying on SDK synthetic events."""
+
+    emits_lifecycle_events: bool = False
+
+    def __init__(self, init_fn) -> None:
+        self._init_fn = init_fn
+
+    def get_metadata(self) -> Metadata:
+        return Metadata(name="Legacy Init Stub")
+
+    def initialize(self, evaluation_context: EvaluationContext) -> None:
+        self._init_fn(self, evaluation_context)
+
+
+class _NoInitAbstractStub(NoOpProvider):
+    """AbstractProvider-derived stub with no custom initialize() (Condition 2.8.5)."""
+
+    emits_lifecycle_events: bool = False
+
+
+# Explicitly avoid overriding initialize() directly from AbstractProvider:
+_NoInitAbstractStub.initialize = NoOpProvider.__mro__[1].initialize  # type: ignore[method-assign]
+
+
+def test_self_emitting_provider_does_not_overwrite_error_with_synthetic_ready():
+    """Provider emitting READY then ERROR inside initialize() must stay ERROR."""
+    registry = ProviderRegistry()
+
+    def init_ready_then_error(
+        prov: _SelfEmittingStubProvider, _ctx: EvaluationContext
+    ) -> None:
+        prov.emit_provider_ready(ProviderEventDetails())
+        prov.emit_provider_error(
+            ProviderEventDetails(message="boom", error_code=ErrorCode.GENERAL)
+        )
+
+    provider = _SelfEmittingStubProvider(init_ready_then_error)
+    registry.set_provider("domain", provider, wait_for_init=True)
+
+    assert registry.get_provider_status(provider) == ProviderStatus.ERROR
+
+
+def test_self_emitting_provider_without_emitting_ready_stays_not_ready():
+    """Opted-in provider returning from initialize() without emitting READY stays NOT_READY."""
+    registry = ProviderRegistry()
+    provider = _SelfEmittingStubProvider(lambda _prov, _ctx: None)
+
+    registry.set_provider("domain", provider, wait_for_init=True)
+
+    assert registry.get_provider_status(provider) == ProviderStatus.NOT_READY
+
+
+def test_self_emitting_provider_error_and_raise_skips_synthetic_error(caplog):
+    """Opted-in provider raising after emit_provider_error propagates without synthetic duplicate."""
+    registry = ProviderRegistry()
+    dispatched: list[tuple[ProviderEvent, ProviderEventDetails]] = []
+    original_dispatch = registry.dispatch_event
+
+    def spy_dispatch(prov, event, details):
+        dispatched.append((event, details))
+        original_dispatch(prov, event, details)
+
+    registry.dispatch_event = spy_dispatch  # type: ignore[method-assign]
+
+    def fail_init(prov: _SelfEmittingStubProvider, _ctx: EvaluationContext) -> None:
+        prov.emit_provider_error(
+            ProviderEventDetails(
+                message="fatal boom", error_code=ErrorCode.PROVIDER_FATAL
+            )
+        )
+        raise ProviderFatalError("fatal boom")
+
+    provider = _SelfEmittingStubProvider(fail_init)
+    with (
+        caplog.at_level(logging.WARNING, logger="openfeature"),
+        pytest.raises(ProviderFatalError),
+    ):
+        registry.set_provider("domain", provider, wait_for_init=True)
+
+    assert len(dispatched) == 1
+    assert dispatched[0][0] == ProviderEvent.PROVIDER_ERROR
+    assert dispatched[0][1].error_code == ErrorCode.PROVIDER_FATAL
+    assert registry.get_provider_status(provider) == ProviderStatus.FATAL
+    assert "deprecated" not in caplog.text
+
+
+def test_stale_self_emitting_provider_replaced_during_init_drops_ready():
+    """If an opted-in provider is replaced while initializing, late READY must not stick."""
+    registry = ProviderRegistry()
+    init_started = threading.Event()
+    init_may_proceed = threading.Event()
+
+    def slow_init(prov: _SelfEmittingStubProvider, _ctx: EvaluationContext) -> None:
+        init_started.set()
+        init_may_proceed.wait(timeout=2)
+        prov.emit_provider_ready(ProviderEventDetails())
+
+    slow = _SelfEmittingStubProvider(slow_init)
+    replacement = NoOpProvider()
+
+    registry.set_provider("domain", slow)
+    assert init_started.wait(timeout=2)
+
+    registry.set_provider("domain", replacement, wait_for_init=True)
+    init_may_proceed.set()
+    time.sleep(0.1)
+
+    assert registry.get_provider_status(slow) == ProviderStatus.NOT_READY
+    assert registry.get_provider_status(replacement) == ProviderStatus.READY
+
+
+def test_legacy_provider_emits_deprecation_warning_and_synthesizes_ready(caplog):
+    """Legacy provider without emits_lifecycle_events=True logs deprecation warning and still works."""
+    registry = ProviderRegistry()
+    provider = _LegacyInitStubProvider(lambda _prov, _ctx: None)
+
+    with caplog.at_level(logging.WARNING, logger="openfeature"):
+        registry.set_provider("domain", provider, wait_for_init=True)
+
+    assert registry.get_provider_status(provider) == ProviderStatus.READY
+    assert "deprecated" in caplog.text
+
+
+def test_provider_without_initialize_method_condition_2_8_5_no_warning(caplog):
+    """Condition 2.8.5: providers without custom initialize() start READY with no deprecation warning."""
+    registry = ProviderRegistry()
+    provider = _NoInitAbstractStub()
+
+    with caplog.at_level(logging.WARNING, logger="openfeature"):
+        registry.set_provider("domain", provider, wait_for_init=True)
+
+    assert registry.get_provider_status(provider) == ProviderStatus.READY
+    assert "deprecated" not in caplog.text
+
+
+def test_first_party_providers_opt_in_and_emit_no_deprecation_warning(caplog):
+    """NoOpProvider and InMemoryProvider opt in to lifecycle event ownership."""
+    registry = ProviderRegistry()
+    noop = NoOpProvider()
+    mem = InMemoryProvider({})
+
+    assert noop.emits_lifecycle_events is True
+    assert mem.emits_lifecycle_events is True
+
+    with caplog.at_level(logging.WARNING, logger="openfeature"):
+        registry.set_provider("noop", noop, wait_for_init=True)
+        registry.set_provider("mem", mem, wait_for_init=True)
+
+    assert registry.get_provider_status(noop) == ProviderStatus.READY
+    assert registry.get_provider_status(mem) == ProviderStatus.READY
+    assert "deprecated" not in caplog.text

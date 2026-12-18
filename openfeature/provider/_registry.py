@@ -1,3 +1,4 @@
+import logging
 import threading
 
 from openfeature._event_support import run_handlers_for_provider
@@ -7,8 +8,26 @@ from openfeature.event import (
     ProviderEventDetails,
 )
 from openfeature.exception import ErrorCode, GeneralError, OpenFeatureError
-from openfeature.provider import FeatureProvider, ProviderStatus
+from openfeature.provider import AbstractProvider, FeatureProvider, ProviderStatus
 from openfeature.provider.no_op_provider import NoOpProvider
+
+logger = logging.getLogger("openfeature")
+
+
+def _emits_lifecycle_events(provider: FeatureProvider) -> bool:
+    # Identity check prevents Mock/MagicMock attributes from falsely opting in.
+    return getattr(provider, "emits_lifecycle_events", False) is True
+
+
+def _has_initialize(provider: FeatureProvider) -> bool:
+    init = getattr(provider, "initialize", None)
+    if init is None or not callable(init):
+        return False
+    return not (
+        isinstance(provider, AbstractProvider)
+        and "initialize" not in vars(provider)
+        and getattr(type(provider), "initialize", None) is AbstractProvider.initialize
+    )
 
 
 class ProviderRegistry:
@@ -24,6 +43,7 @@ class ProviderRegistry:
         self._provider_status = {
             self._default_provider: ProviderStatus.READY,
         }
+        self._default_provider.attach(self.dispatch_event)
 
     def set_provider(
         self, domain: str, provider: FeatureProvider, wait_for_init: bool = False
@@ -93,6 +113,7 @@ class ProviderRegistry:
             self._provider_status = {
                 self._default_provider: ProviderStatus.READY,
             }
+            self._default_provider.attach(self.dispatch_event)
 
     def shutdown(self) -> None:
         with self._lock:
@@ -104,68 +125,80 @@ class ProviderRegistry:
     def _get_evaluation_context(self) -> EvaluationContext:
         return get_evaluation_context()
 
+    def _is_registered_locked(self, provider: FeatureProvider) -> bool:
+        return (
+            provider is self._default_provider or provider in self._providers.values()
+        )
+
     def _initialize_provider(
         self, provider: FeatureProvider, wait_for_init: bool
     ) -> None:
         provider.attach(self.dispatch_event)
-        if not hasattr(provider, "initialize"):
-            # nothing async to do; dispatch READY synchronously.
+        if not _has_initialize(provider):
+            # Condition 2.8.5: nothing async to initialize; dispatch READY on its behalf.
             self.dispatch_event(
                 provider, ProviderEvent.PROVIDER_READY, ProviderEventDetails()
             )
             return
+        owns_events = _emits_lifecycle_events(provider)
+        if not owns_events:
+            logger.warning(
+                "Provider %s relies on deprecated SDK-synthesized lifecycle events; "
+                "set emits_lifecycle_events = True and emit PROVIDER_READY/"
+                "PROVIDER_ERROR during initialize() instead.",
+                type(provider).__name__,
+            )
         if wait_for_init:
-            self._run_initialize(provider, raise_on_error=True)
+            self._run_initialize(
+                provider, raise_on_error=True, emits_events=owns_events
+            )
             return
 
         thread = threading.Thread(
             target=self._run_initialize,
             args=(provider,),
-            kwargs={"raise_on_error": False},
+            kwargs={"raise_on_error": False, "emits_events": owns_events},
             daemon=True,
         )
         thread.start()
 
     def _run_initialize(
-        self, provider: FeatureProvider, raise_on_error: bool = False
+        self,
+        provider: FeatureProvider,
+        raise_on_error: bool = False,
+        emits_events: bool = False,
     ) -> None:
         try:
             provider.initialize(self._get_evaluation_context())
+            if emits_events:
+                return
             # stale init: provider was replaced/shut down during initialize(); drop event.
             # Check active registration, not _provider_status, since replaced providers
             # remain in _provider_status until async shutdown pops them.
             with self._lock:
-                if (
-                    provider is not self._default_provider
-                    and provider not in self._providers.values()
-                ):
+                if not self._is_registered_locked(provider):
                     return
             self.dispatch_event(
                 provider, ProviderEvent.PROVIDER_READY, ProviderEventDetails()
             )
         except Exception as err:
-            # stale init: provider was replaced/shut down during initialize(); drop event.
-            # Check active registration, not _provider_status, since replaced providers
-            # remain in _provider_status until async shutdown pops them.
-            with self._lock:
-                if (
-                    provider is not self._default_provider
-                    and provider not in self._providers.values()
-                ):
-                    return
-            error_code = (
-                err.error_code
-                if isinstance(err, OpenFeatureError)
-                else ErrorCode.GENERAL
-            )
-            self.dispatch_event(
-                provider,
-                ProviderEvent.PROVIDER_ERROR,
-                ProviderEventDetails(
-                    message=f"Provider initialization failed: {err}",
-                    error_code=error_code,
-                ),
-            )
+            if not emits_events:
+                with self._lock:
+                    if not self._is_registered_locked(provider):
+                        return
+                error_code = (
+                    err.error_code
+                    if isinstance(err, OpenFeatureError)
+                    else ErrorCode.GENERAL
+                )
+                self.dispatch_event(
+                    provider,
+                    ProviderEvent.PROVIDER_ERROR,
+                    ProviderEventDetails(
+                        message=f"Provider initialization failed: {err}",
+                        error_code=error_code,
+                    ),
+                )
             if raise_on_error:
                 raise
 
@@ -222,7 +255,10 @@ class ProviderRegistry:
         event: ProviderEvent,
         details: ProviderEventDetails,
     ) -> None:
-        self._update_provider_status(provider, event, details)
+        with self._lock:
+            if not self._is_registered_locked(provider):
+                return
+            self._update_provider_status(provider, event, details)
         run_handlers_for_provider(provider, event, details)
 
     def _update_provider_status(
