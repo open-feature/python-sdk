@@ -884,7 +884,7 @@ class OpenFeatureClient:
             evaluation_context=evaluation_context,
         )
         if resolution.error_code:
-            return resolution.to_flag_evaluation_details(flag_key)
+            return _error_resolution_to_flag_evaluation_details(resolution, flag_key)
 
         # we need to check the get_args to be compatible with union types.
         if err := _typecheck_flag_value(value=resolution.value, flag_type=flag_type):
@@ -940,7 +940,7 @@ class OpenFeatureClient:
             evaluation_context=evaluation_context,
         )
         if resolution.error_code:
-            return resolution.to_flag_evaluation_details(flag_key)
+            return _error_resolution_to_flag_evaluation_details(resolution, flag_key)
 
         # we need to check the get_args to be compatible with union types.
         if err := _typecheck_flag_value(value=resolution.value, flag_type=flag_type):
@@ -986,6 +986,16 @@ class OpenFeatureClient:
         self.provider.track(
             tracking_event_name, merged_eval_context, tracking_event_details
         )
+
+
+def _error_resolution_to_flag_evaluation_details(
+    resolution: FlagResolutionDetails[FlagValueType], flag_key: str
+) -> FlagEvaluationDetails[FlagValueType]:
+    details = resolution.to_flag_evaluation_details(flag_key)
+    # Requirement 1.4.9: the reason should indicate an error in cases of abnormal
+    # execution, even if the provider did not set one on its error resolution.
+    details.reason = Reason.ERROR
+    return details
 
 
 def _typecheck_flag_value(
