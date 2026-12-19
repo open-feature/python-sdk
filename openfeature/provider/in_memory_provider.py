@@ -188,6 +188,11 @@ class InMemoryProvider(AbstractProvider):
                 error_code=ErrorCode.FLAG_NOT_FOUND,
                 error_message=f"Flag '{flag_key}' not found",
             )
+        if flag.state == InMemoryFlag.State.DISABLED:
+            return FlagResolutionDetails(
+                value=default_value,
+                reason=Reason.DISABLED,
+            )
         return flag.resolve(evaluation_context)
 
     async def _resolve_async(
