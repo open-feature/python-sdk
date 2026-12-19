@@ -707,3 +707,31 @@ def test_late_synthetic_ready_ignored_after_standalone_shutdown():
     # Direct dispatch_event calls on a shut-down provider are also ignored.
     original_dispatch(provider, ProviderEvent.PROVIDER_READY, ProviderEventDetails())
     assert registry.get_provider_status(provider) == ProviderStatus.NOT_READY
+
+
+def test_wait_for_init_reraises_even_if_shutdown_called_before_error():
+    """Synchronous wait_for_init=True must still propagate init exceptions after shutdown()."""
+    registry = ProviderRegistry()
+
+    def shutdown_then_fail(
+        _prov: _LegacyInitStubProvider, _ctx: EvaluationContext
+    ) -> None:
+        registry.shutdown()
+        raise ProviderFatalError("boom after shutdown")
+
+    provider = _LegacyInitStubProvider(shutdown_then_fail)
+    with pytest.raises(ProviderFatalError, match="boom after shutdown"):
+        registry.set_provider("domain", provider, wait_for_init=True)
+
+
+def test_replaced_provider_not_retained_in_shut_down_set():
+    """Replacing an unused provider must not retain it in _shut_down_providers."""
+    registry = ProviderRegistry()
+    old = _LegacyInitStubProvider(lambda _prov, _ctx: None)
+    new = NoOpProvider()
+
+    registry.set_provider("domain", old, wait_for_init=True)
+    registry.set_provider("domain", new, wait_for_init=True)
+    time.sleep(0.1)
+
+    assert old not in registry._shut_down_providers

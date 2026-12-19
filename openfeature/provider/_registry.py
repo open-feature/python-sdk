@@ -223,21 +223,21 @@ class ProviderRegistry:
         except Exception as err:
             if not emits_events:
                 with self._lock:
-                    if not self._is_registered_locked(provider):
-                        return
-                error_code = (
-                    err.error_code
-                    if isinstance(err, OpenFeatureError)
-                    else ErrorCode.GENERAL
-                )
-                self.dispatch_event(
-                    provider,
-                    ProviderEvent.PROVIDER_ERROR,
-                    ProviderEventDetails(
-                        message=f"Provider initialization failed: {err}",
-                        error_code=error_code,
-                    ),
-                )
+                    is_registered = self._is_registered_locked(provider)
+                if is_registered:
+                    error_code = (
+                        err.error_code
+                        if isinstance(err, OpenFeatureError)
+                        else ErrorCode.GENERAL
+                    )
+                    self.dispatch_event(
+                        provider,
+                        ProviderEvent.PROVIDER_ERROR,
+                        ProviderEventDetails(
+                            message=f"Provider initialization failed: {err}",
+                            error_code=error_code,
+                        ),
+                    )
             elif not raise_on_error:
                 logger.error(
                     "Provider %s failed during initialize()",
@@ -270,17 +270,18 @@ class ProviderRegistry:
         try:
             if hasattr(provider, "shutdown"):
                 provider.shutdown()
-            # if provider is being re-registered, leave its status and event wiring intact
-            if abort_if_re_registered:
-                with self._lock:
-                    if (
-                        provider is self._default_provider
-                        or provider in self._providers.values()
-                    ):
-                        return
             with self._lock:
+                is_bound = (
+                    provider is self._default_provider
+                    or provider in self._providers.values()
+                )
+                # if provider is being re-registered, leave its status and event wiring intact
+                if abort_if_re_registered and is_bound:
+                    return
                 self._provider_status.pop(provider, None)
-                self._shut_down_providers.add(provider)
+                if is_bound:
+                    self._shut_down_providers.add(provider)
+                provider.detach()
         except Exception as err:
             self.dispatch_event(
                 provider,
@@ -290,7 +291,7 @@ class ProviderRegistry:
                     error_code=ErrorCode.PROVIDER_FATAL,
                 ),
             )
-        provider.detach()
+            provider.detach()
 
     def get_provider_status(self, provider: FeatureProvider) -> ProviderStatus:
         return self._provider_status.get(provider, ProviderStatus.NOT_READY)
