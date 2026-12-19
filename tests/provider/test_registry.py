@@ -657,3 +657,53 @@ def test_self_emitting_provider_async_init_failure_logs_error(caplog):
 
     assert "failed during initialize()" in caplog.text
     assert registry.get_provider_status(provider) == ProviderStatus.NOT_READY
+
+
+def test_explicit_class_opt_in_preserved_with_instance_bound_initialize():
+    """Explicit emits_lifecycle_events = True on the concrete class stays honored if initialize is wrapped."""
+    registry = ProviderRegistry()
+    provider = _SelfEmittingStubProvider(
+        lambda prov, _ctx: prov.emit_provider_error(
+            ProviderEventDetails(message="fatal", error_code=ErrorCode.PROVIDER_FATAL)
+        )
+    )
+    original_init = provider.initialize
+    provider.initialize = lambda ctx: original_init(ctx)  # type: ignore[method-assign]
+
+    registry.set_provider("domain", provider, wait_for_init=True)
+
+    assert registry.get_provider_status(provider) == ProviderStatus.FATAL
+
+
+def test_late_synthetic_ready_ignored_after_standalone_shutdown():
+    """Standalone shutdown() must prevent late legacy async init from restoring READY."""
+    registry = ProviderRegistry()
+    init_started = threading.Event()
+    init_may_proceed = threading.Event()
+    dispatched: list[ProviderEvent] = []
+    original_dispatch = registry.dispatch_event
+
+    def spy_dispatch(prov, event, details):
+        dispatched.append(event)
+        original_dispatch(prov, event, details)
+
+    registry.dispatch_event = spy_dispatch  # type: ignore[method-assign]
+
+    provider = _LegacyInitStubProvider(
+        lambda _prov, _ctx: (init_started.set(), init_may_proceed.wait(timeout=2))
+    )
+    registry.set_provider("domain", provider)
+    assert init_started.wait(timeout=2)
+
+    registry.shutdown()
+    assert registry.get_provider_status(provider) == ProviderStatus.NOT_READY
+
+    init_may_proceed.set()
+    time.sleep(0.1)
+
+    assert registry.get_provider_status(provider) == ProviderStatus.NOT_READY
+    assert dispatched == []
+
+    # Direct dispatch_event calls on a shut-down provider are also ignored.
+    original_dispatch(provider, ProviderEvent.PROVIDER_READY, ProviderEventDetails())
+    assert registry.get_provider_status(provider) == ProviderStatus.NOT_READY

@@ -26,19 +26,23 @@ def _emits_lifecycle_events(provider: FeatureProvider) -> bool:
 
     if "emits_lifecycle_events" in inst_vars:
         return inst_vars["emits_lifecycle_events"] is True
+
+    cls = type(provider)
+    if "emits_lifecycle_events" in cls.__dict__:
+        return True
     if "initialize" in inst_vars:
         return False
 
-    mro = type(provider).__mro__
+    mro = cls.__mro__
     init_idx = next(
-        (idx for idx, cls in enumerate(mro) if "initialize" in cls.__dict__),
+        (idx for idx, base in enumerate(mro) if "initialize" in base.__dict__),
         len(mro),
     )
     emits_idx = next(
         (
             idx
-            for idx, cls in enumerate(mro)
-            if "emits_lifecycle_events" in cls.__dict__
+            for idx, base in enumerate(mro)
+            if "emits_lifecycle_events" in base.__dict__
         ),
         len(mro),
     )
@@ -60,6 +64,7 @@ class ProviderRegistry:
     _default_provider: FeatureProvider
     _providers: dict[str, FeatureProvider]
     _provider_status: dict[FeatureProvider, ProviderStatus]
+    _shut_down_providers: set[FeatureProvider]
     _lock: threading.RLock
 
     def __init__(self) -> None:
@@ -69,6 +74,7 @@ class ProviderRegistry:
         self._provider_status = {
             self._default_provider: ProviderStatus.READY,
         }
+        self._shut_down_providers = set()
         self._default_provider.attach(self.dispatch_event)
 
     def set_provider(
@@ -84,10 +90,12 @@ class ProviderRegistry:
         with self._lock:
             old_provider = self._providers.get(domain)
             self._providers[domain] = provider
+            was_shut_down = provider in self._shut_down_providers
+            self._shut_down_providers.discard(provider)
             already_bound = provider is self._default_provider or any(
                 p is provider for d, p in self._providers.items() if d != domain
             )
-            if not already_bound:
+            if not already_bound or was_shut_down:
                 needs_init = True
                 self._provider_status[provider] = ProviderStatus.NOT_READY
 
@@ -115,10 +123,12 @@ class ProviderRegistry:
         with self._lock:
             old_provider = self._default_provider
             self._default_provider = provider
+            was_shut_down = provider in self._shut_down_providers
+            self._shut_down_providers.discard(provider)
             if (
                 provider is not old_provider
                 and provider not in self._providers.values()
-            ):
+            ) or was_shut_down:
                 needs_init = True
                 self._provider_status[provider] = ProviderStatus.NOT_READY
 
@@ -135,6 +145,7 @@ class ProviderRegistry:
         self.shutdown()
         with self._lock:
             self._providers.clear()
+            self._shut_down_providers.clear()
             self._default_provider = NoOpProvider()
             self._provider_status = {
                 self._default_provider: ProviderStatus.READY,
@@ -152,6 +163,8 @@ class ProviderRegistry:
         return get_evaluation_context()
 
     def _is_registered_locked(self, provider: FeatureProvider) -> bool:
+        if provider in self._shut_down_providers:
+            return False
         return (
             provider is self._default_provider or provider in self._providers.values()
         )
@@ -227,7 +240,7 @@ class ProviderRegistry:
                 )
             elif not raise_on_error:
                 logger.error(
-                    "Provider %s failed during initialize() without emitting PROVIDER_ERROR",
+                    "Provider %s failed during initialize()",
                     type(provider).__name__,
                     exc_info=err,
                 )
@@ -267,6 +280,7 @@ class ProviderRegistry:
                         return
             with self._lock:
                 self._provider_status.pop(provider, None)
+                self._shut_down_providers.add(provider)
         except Exception as err:
             self.dispatch_event(
                 provider,
