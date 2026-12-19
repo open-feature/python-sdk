@@ -16,7 +16,33 @@ logger = logging.getLogger("openfeature")
 
 def _emits_lifecycle_events(provider: FeatureProvider) -> bool:
     # Identity check prevents Mock/MagicMock attributes from falsely opting in.
-    return getattr(provider, "emits_lifecycle_events", False) is True
+    if getattr(provider, "emits_lifecycle_events", False) is not True:
+        return False
+
+    try:
+        inst_vars = vars(provider)
+    except TypeError:
+        inst_vars = {}
+
+    if "emits_lifecycle_events" in inst_vars:
+        return inst_vars["emits_lifecycle_events"] is True
+    if "initialize" in inst_vars:
+        return False
+
+    mro = type(provider).__mro__
+    init_idx = next(
+        (idx for idx, cls in enumerate(mro) if "initialize" in cls.__dict__),
+        len(mro),
+    )
+    emits_idx = next(
+        (
+            idx
+            for idx, cls in enumerate(mro)
+            if "emits_lifecycle_events" in cls.__dict__
+        ),
+        len(mro),
+    )
+    return emits_idx <= init_idx
 
 
 def _has_initialize(provider: FeatureProvider) -> bool:
@@ -198,6 +224,12 @@ class ProviderRegistry:
                         message=f"Provider initialization failed: {err}",
                         error_code=error_code,
                     ),
+                )
+            elif not raise_on_error:
+                logger.error(
+                    "Provider %s failed during initialize() without emitting PROVIDER_ERROR",
+                    type(provider).__name__,
+                    exc_info=err,
                 )
             if raise_on_error:
                 raise

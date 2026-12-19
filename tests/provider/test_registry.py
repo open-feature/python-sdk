@@ -597,3 +597,63 @@ def test_first_party_providers_opt_in_and_emit_no_deprecation_warning(caplog):
     assert registry.get_provider_status(noop) == ProviderStatus.READY
     assert registry.get_provider_status(mem) == ProviderStatus.READY
     assert "deprecated" not in caplog.text
+
+
+def test_subclass_overriding_initialize_without_opt_in_preserves_legacy_events(caplog):
+    """Subclasses of InMemoryProvider/NoOpProvider overriding initialize() must not silently inherit opt-in."""
+
+    class _NoOpSubclass(NoOpProvider):
+        def initialize(self, evaluation_context: EvaluationContext) -> None:
+            pass
+
+    class _InMemorySubclass(InMemoryProvider):
+        def initialize(self, evaluation_context: EvaluationContext) -> None:
+            pass
+
+    class _InMemoryInheritInitSubclass(InMemoryProvider):
+        pass
+
+    registry = ProviderRegistry()
+    noop_sub = _NoOpSubclass()
+    mem_sub = _InMemorySubclass({})
+    mem_inherited = _InMemoryInheritInitSubclass({})
+
+    with caplog.at_level(logging.WARNING, logger="openfeature"):
+        registry.set_provider("noop_sub", noop_sub, wait_for_init=True)
+        registry.set_provider("mem_sub", mem_sub, wait_for_init=True)
+
+    assert registry.get_provider_status(noop_sub) == ProviderStatus.READY
+    assert registry.get_provider_status(mem_sub) == ProviderStatus.READY
+    assert caplog.text.count("deprecated") == 2
+
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="openfeature"):
+        registry.set_provider("mem_inherited", mem_inherited, wait_for_init=True)
+
+    assert registry.get_provider_status(mem_inherited) == ProviderStatus.READY
+    assert "deprecated" not in caplog.text
+
+
+def test_self_emitting_provider_async_init_failure_logs_error(caplog):
+    """Opted-in provider raising in background initialize() logs error instead of failing silently."""
+    registry = ProviderRegistry()
+    failed = threading.Event()
+
+    def failing_init(_prov: _SelfEmittingStubProvider, _ctx: EvaluationContext) -> None:
+        failed.set()
+        raise RuntimeError("async init boom")
+
+    provider = _SelfEmittingStubProvider(failing_init)
+
+    with caplog.at_level(logging.ERROR, logger="openfeature"):
+        registry.set_provider("domain", provider, wait_for_init=False)
+        assert failed.wait(timeout=2)
+        deadline = time.monotonic() + 2
+        while (
+            time.monotonic() < deadline
+            and "failed during initialize()" not in caplog.text
+        ):
+            time.sleep(0.01)
+
+    assert "failed during initialize()" in caplog.text
+    assert registry.get_provider_status(provider) == ProviderStatus.NOT_READY
