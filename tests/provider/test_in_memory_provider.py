@@ -271,3 +271,139 @@ def test_update_flag_emits_configuration_changed_for_updated_key():
     assert event == ProviderEvent.PROVIDER_CONFIGURATION_CHANGED
     assert details.flags_changed == ["key"]
     assert details.message == "flag configuration changed"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("flag", "default_value", "resolve_sync", "resolve_async"),
+    [
+        (
+            InMemoryFlag(
+                "true",
+                {"true": True, "false": False},
+                state=InMemoryFlag.State.DISABLED,
+            ),
+            False,
+            "resolve_boolean_details",
+            "resolve_boolean_details_async",
+        ),
+        (
+            InMemoryFlag(
+                "stringVariant",
+                {"defaultVariant": "Default", "stringVariant": "String"},
+                state=InMemoryFlag.State.DISABLED,
+            ),
+            "Default",
+            "resolve_string_details",
+            "resolve_string_details_async",
+        ),
+        (
+            InMemoryFlag(
+                "hundred",
+                {"zero": 0, "hundred": 100},
+                state=InMemoryFlag.State.DISABLED,
+            ),
+            0,
+            "resolve_integer_details",
+            "resolve_integer_details_async",
+        ),
+        (
+            InMemoryFlag(
+                "ten",
+                {"zero": 0.0, "ten": 10.23},
+                state=InMemoryFlag.State.DISABLED,
+            ),
+            0.0,
+            "resolve_float_details",
+            "resolve_float_details_async",
+        ),
+        (
+            InMemoryFlag(
+                "obj",
+                {"obj": {"String": "string"}, "empty": {}},
+                state=InMemoryFlag.State.DISABLED,
+            ),
+            {},
+            "resolve_object_details",
+            "resolve_object_details_async",
+        ),
+    ],
+    ids=["boolean", "string", "integer", "float", "object"],
+)
+async def test_disabled_flag_returns_caller_default(
+    flag, default_value, resolve_sync, resolve_async
+):
+    # Given
+    provider = InMemoryProvider({"Key": flag})
+    # When
+    flag_sync = getattr(provider, resolve_sync)(
+        flag_key="Key", default_value=default_value
+    )
+    flag_async = await getattr(provider, resolve_async)(
+        flag_key="Key", default_value=default_value
+    )
+    # Then
+    assert flag_sync == flag_async
+    for result in [flag_sync, flag_async]:
+        assert result.value == default_value
+        assert result.reason == Reason.DISABLED
+        assert result.error_code is None
+        assert result.variant is None
+
+
+@pytest.mark.asyncio
+async def test_disabled_flag_does_not_call_context_evaluator():
+    # Given
+    context_evaluator = MagicMock(
+        return_value=FlagResolutionDetails(
+            value=True,
+            reason=Reason.TARGETING_MATCH,
+        )
+    )
+    provider = InMemoryProvider(
+        {
+            "Key": InMemoryFlag(
+                "true",
+                {"true": True, "false": False},
+                state=InMemoryFlag.State.DISABLED,
+                context_evaluator=context_evaluator,
+            )
+        }
+    )
+    # When
+    flag_sync = provider.resolve_boolean_details(flag_key="Key", default_value=False)
+    flag_async = await provider.resolve_boolean_details_async(
+        flag_key="Key", default_value=False
+    )
+    # Then
+    context_evaluator.assert_not_called()
+    assert flag_sync == flag_async
+    for result in [flag_sync, flag_async]:
+        assert result.value is False
+        assert result.reason == Reason.DISABLED
+        assert result.error_code is None
+
+
+@pytest.mark.asyncio
+async def test_enabled_flag_still_resolves_its_default_variant():
+    # Given
+    provider = InMemoryProvider(
+        {
+            "Key": InMemoryFlag(
+                "true",
+                {"true": True, "false": False},
+                state=InMemoryFlag.State.ENABLED,
+            )
+        }
+    )
+    # When
+    flag_sync = provider.resolve_boolean_details(flag_key="Key", default_value=False)
+    flag_async = await provider.resolve_boolean_details_async(
+        flag_key="Key", default_value=False
+    )
+    # Then
+    assert flag_sync == flag_async
+    for result in [flag_sync, flag_async]:
+        assert result.value is True
+        assert result.reason == Reason.STATIC
+        assert result.variant == "true"
