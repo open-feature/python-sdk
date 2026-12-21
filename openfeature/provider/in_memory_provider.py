@@ -192,6 +192,7 @@ class InMemoryProvider(AbstractProvider):
             return FlagResolutionDetails(
                 value=default_value,
                 reason=Reason.DISABLED,
+                flag_metadata=flag.flag_metadata,
             )
         return flag.resolve(evaluation_context)
 
