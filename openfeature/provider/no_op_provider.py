@@ -3,6 +3,7 @@ from __future__ import annotations
 import typing
 from collections.abc import Mapping, Sequence
 
+from openfeature.event import ProviderEventDetails
 from openfeature.flag_evaluation import FlagResolutionDetails, Reason
 from openfeature.provider import AbstractProvider
 from openfeature.provider.no_op_metadata import NoOpMetadata
@@ -17,6 +18,11 @@ PASSED_IN_DEFAULT = "Passed in default"
 
 
 class NoOpProvider(AbstractProvider):
+    emits_lifecycle_events: bool = True
+
+    def initialize(self, evaluation_context: EvaluationContext) -> None:
+        self.emit_provider_ready(ProviderEventDetails())
+
     def get_metadata(self) -> Metadata:
         return NoOpMetadata()
 

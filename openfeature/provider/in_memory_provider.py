@@ -75,6 +75,7 @@ V = typing.TypeVar("V")
 
 
 class InMemoryProvider(AbstractProvider):
+    emits_lifecycle_events: bool = True
     _flags: FlagStorage
     _tracking_events: TrackingStorage
 
@@ -87,6 +88,9 @@ class InMemoryProvider(AbstractProvider):
             self._tracking_events = tracking_events.copy()
         else:
             self._tracking_events = {}
+
+    def initialize(self, evaluation_context: EvaluationContext) -> None:
+        self.emit_provider_ready(ProviderEventDetails())
 
     def get_metadata(self) -> Metadata:
         return InMemoryMetadata()
