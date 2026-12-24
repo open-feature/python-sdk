@@ -75,6 +75,22 @@ def test_registering_provider_for_first_time_initializes_it():
     provider.initialize.assert_called_once()
 
 
+def test_registering_same_provider_for_same_domain_only_initializes_once():
+    """Test that re-registering the provider already bound to a domain does not initialize it again."""
+
+    registry = ProviderRegistry()
+    provider = Mock()
+
+    registry.set_provider("domain", provider, wait_for_init=True)
+    assert registry.get_provider_status(provider) == ProviderStatus.READY
+
+    registry.set_provider("domain", provider, wait_for_init=True)
+
+    provider.initialize.assert_called_once()
+    provider.shutdown.assert_not_called()
+    assert registry.get_provider_status(provider) == ProviderStatus.READY
+
+
 def test_setting_default_provider_requires_provider():
     registry = ProviderRegistry()
 
