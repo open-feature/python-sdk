@@ -1,5 +1,30 @@
 # Changelog
 
+## [0.11.1](https://github.com/open-feature/python-sdk/compare/v0.11.0...v0.11.1) (2026-12-24)
+
+
+### 🐛 Bug Fixes
+
+* honor disabled in-memory flags ([#690](https://github.com/open-feature/python-sdk/issues/690)) ([c274a54](https://github.com/open-feature/python-sdk/commit/c274a54acef0faac0026dcdc260d3120c5e01a84))
+
+
+### 🧹 Chore
+
+* **deps:** update astral-sh/setup-uv action to v10.4.1 ([#698](https://github.com/open-feature/python-sdk/issues/698)) ([12fd1a9](https://github.com/open-feature/python-sdk/commit/12fd1a9625ea8c61d233a06c9181d89bc6b43196))
+* **deps:** update astral-sh/setup-uv action to v10.4.2 ([#700](https://github.com/open-feature/python-sdk/issues/700)) ([82f2aff](https://github.com/open-feature/python-sdk/commit/82f2aff42cfafe6e5b259dd2953f90bda577460f))
+* **deps:** update dependency prek to &gt;=0.6.0,&lt;0.7.0 ([#697](https://github.com/open-feature/python-sdk/issues/697)) ([77b45e2](https://github.com/open-feature/python-sdk/commit/77b45e2ee89fa48962d044a6d3bedbe407e5c5b9))
+* **deps:** update dependency uv-build to ~=0.14.0 ([#716](https://github.com/open-feature/python-sdk/issues/716)) ([21c8b23](https://github.com/open-feature/python-sdk/commit/21c8b23711622e5e98f77855f45f1d5761307189))
+* **deps:** update github/codeql-action action to v4.39.6 ([#703](https://github.com/open-feature/python-sdk/issues/703)) ([cb81dc7](https://github.com/open-feature/python-sdk/commit/cb81dc7b178954ea4ad3a8d77941a4aff3bf9f06))
+* **deps:** update github/codeql-action action to v4.39.7 ([#707](https://github.com/open-feature/python-sdk/issues/707)) ([2b6a934](https://github.com/open-feature/python-sdk/commit/2b6a934af2383bdd934fd1191b64521a4e615a49))
+* **deps:** update j178/prek-action action to v3.1.2 ([#692](https://github.com/open-feature/python-sdk/issues/692)) ([c91525a](https://github.com/open-feature/python-sdk/commit/c91525ad1c88b7ac15206409ebfc25390425d3dc))
+* **deps:** update j178/prek-action action to v3.1.3 ([#717](https://github.com/open-feature/python-sdk/issues/717)) ([f576ef4](https://github.com/open-feature/python-sdk/commit/f576ef4e0ef900eddd4a459bac587f4a0065703f))
+* **deps:** update pre-commit hook astral-sh/ruff-pre-commit to v0.17.7 ([#704](https://github.com/open-feature/python-sdk/issues/704)) ([af0b8a3](https://github.com/open-feature/python-sdk/commit/af0b8a312f5038f35461ee19d2e80181092cc465))
+* **deps:** update pre-commit hook astral-sh/ruff-pre-commit to v0.17.8 ([#715](https://github.com/open-feature/python-sdk/issues/715)) ([bd62942](https://github.com/open-feature/python-sdk/commit/bd6294274da0585a42195116d453d21c9416458b))
+* **deps:** update pre-commit hook pre-commit/mirrors-mypy to v2.5.0 ([#712](https://github.com/open-feature/python-sdk/issues/712)) ([24651a3](https://github.com/open-feature/python-sdk/commit/24651a3818c47d2641e6e05d6e609df4443ce6cc))
+* **deps:** update pre-commit hook tox-dev/pyproject-fmt to v2.31.3 ([#694](https://github.com/open-feature/python-sdk/issues/694)) ([489dfd3](https://github.com/open-feature/python-sdk/commit/489dfd3cd20cfa1d51652fc5a87f845d53357597))
+* **deps:** update pre-commit hook tox-dev/pyproject-fmt to v2.31.4 ([#699](https://github.com/open-feature/python-sdk/issues/699)) ([b42893c](https://github.com/open-feature/python-sdk/commit/b42893c5ca7009599f0a0e368b71f83d98948ff8))
+* **deps:** update pre-commit hook tox-dev/pyproject-fmt to v2.31.6 ([#708](https://github.com/open-feature/python-sdk/issues/708)) ([98222ab](https://github.com/open-feature/python-sdk/commit/98222ab91a6fbc59f9fdc9d230c93a3788c18a2b))
+
 ## [0.11.0](https://github.com/open-feature/python-sdk/compare/v0.10.0...v0.11.0) (2026-11-30)
 
 
