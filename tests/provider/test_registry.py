@@ -4,6 +4,8 @@ from unittest.mock import Mock
 
 import pytest
 
+from openfeature._event_support import add_global_handler, remove_global_handler
+from openfeature.event import ProviderEvent, ProviderEventDetails
 from openfeature.exception import GeneralError, ProviderFatalError
 from openfeature.provider import ProviderStatus
 from openfeature.provider._registry import ProviderRegistry
@@ -424,3 +426,89 @@ def test_stale_shutdown_does_not_clobber_re_registered_provider():
         "stale shutdown of A clobbered the fresh registration's status"
     )
     provider_a.detach.assert_not_called()
+
+
+class _FailingShutdownProvider(NoOpProvider):
+    """Provider whose shutdown() blocks until released and then raises."""
+
+    def __init__(self):
+        self.shutdown_thread = None
+        self.shutdown_started = threading.Event()
+        self.shutdown_may_proceed = threading.Event()
+
+    def shutdown(self):
+        self.shutdown_thread = threading.current_thread()
+        self.shutdown_started.set()
+        self.shutdown_may_proceed.wait(timeout=5)
+        raise RuntimeError("already closed")
+
+
+def _set_domain_provider(registry, provider):
+    registry.set_provider("domain", provider, wait_for_init=True)
+
+
+def _set_default_provider(registry, provider):
+    registry.set_default_provider(provider, wait_for_init=True)
+
+
+@pytest.mark.parametrize("register", [_set_domain_provider, _set_default_provider])
+def test_failed_stale_shutdown_does_not_break_re_registered_provider(register, caplog):
+    """If the stale shutdown of a re-registered provider raises, the provider
+    must stay READY and its events must still reach the registry."""
+
+    registry = ProviderRegistry()
+    provider = _FailingShutdownProvider()
+
+    register(registry, provider)
+    register(registry, NoOpProvider())
+    assert provider.shutdown_started.wait(timeout=2)
+
+    # re-register while the previous shutdown is mid-flight, then let it fail
+    register(registry, provider)
+    provider.shutdown_may_proceed.set()
+    provider.shutdown_thread.join(timeout=2)
+
+    assert registry.get_provider_status(provider) == ProviderStatus.READY
+    provider.emit_provider_stale(ProviderEventDetails())
+    assert registry.get_provider_status(provider) == ProviderStatus.STALE
+    assert "Shutdown of a re-registered provider failed" in caplog.text
+
+
+def test_failed_registry_shutdown_reports_fatal_for_registered_provider():
+    """Shutting down the registry reports a failure even though the provider is still registered."""
+
+    registry = ProviderRegistry()
+    provider = _FailingShutdownProvider()
+    provider.shutdown_may_proceed.set()
+    registry.set_provider("domain", provider, wait_for_init=True)
+
+    registry.shutdown()
+
+    assert registry.get_provider_status(provider) == ProviderStatus.FATAL
+
+
+def test_failed_shutdown_of_replaced_provider_reports_fatal_and_detaches():
+    """A provider that is no longer registered still reports its failed shutdown."""
+
+    registry = ProviderRegistry()
+    provider = _FailingShutdownProvider()
+    provider.shutdown_may_proceed.set()
+    error_reported = threading.Event()
+
+    def on_error(details):
+        if details.message == "Provider shutdown failed: already closed":
+            error_reported.set()
+
+    add_global_handler(ProviderEvent.PROVIDER_ERROR, on_error)
+    try:
+        registry.set_provider("domain", provider, wait_for_init=True)
+        registry.set_provider("domain", NoOpProvider(), wait_for_init=True)
+        assert provider.shutdown_started.wait(timeout=2)
+        provider.shutdown_thread.join(timeout=2)
+        assert error_reported.wait(timeout=2)
+    finally:
+        remove_global_handler(ProviderEvent.PROVIDER_ERROR, on_error)
+
+    assert registry.get_provider_status(provider) == ProviderStatus.FATAL
+    provider.emit_provider_ready(ProviderEventDetails())
+    assert registry.get_provider_status(provider) == ProviderStatus.FATAL
