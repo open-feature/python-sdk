@@ -33,28 +33,28 @@ To install uv, follow the [installation guide](https://docs.astral.sh/uv/getting
 
 Run tests:
 ```bash
-uv run test --frozen
+uv run poe test
 ```
 
 ### Coverage
 
 Run tests with a coverage report:
 ```bash
-uv run cov --frozen
+uv run poe cov
 ```
 
 ### End-to-End Tests
 
 Run e2e tests with behave:
 ```bash
-uv run e2e --frozen
+uv run poe e2e
 ```
 
 ### Pre-commit
 
 Run pre-commit hooks
 ```bash
-uv run precommit --frozen
+uv run prek run -a
 ```
 
 
@@ -91,7 +91,7 @@ git remote add fork https://github.com/YOUR_GITHUB_USERNAME/python-sdk.git
 Ensure your development environment is all set up by building and testing
 
 ```bash
-uv run test --frozen
+uv run poe test
 ```
 
 To start working on a new feature or bugfix, create a new branch and start working on it.
