@@ -50,7 +50,7 @@ Run e2e tests with behave:
 uv run poe e2e
 ```
 
-This task copies the gherkin feature files from the `spec` submodule into `tests/features/`, runs them, and then deletes every `*.feature` file in `tests/features/`. That directory is gitignored, so do not keep your own `.feature` files there; they would be overwritten or deleted.
+This task copies the gherkin feature files from the `spec` submodule into `tests/features/`, runs them, and then deletes every `*.feature` file in `tests/features/`. The cleanup step runs only when the tests pass; if a run fails, remove any leftover `*.feature` files from `tests/features/` yourself, otherwise a later run can pick up stale copies after the spec renames or removes a feature. That directory is gitignored, so do not keep your own `.feature` files there; they would be overwritten or deleted.
 
 On Windows, the task uses `cp` and `rm`, which must be available on `PATH`. Run the command from Git Bash, or add Git's Unix tools directory (e.g. `C:\Program Files\Git\usr\bin`) to `PATH`.
 
