@@ -514,3 +514,93 @@ def test_set_provider_swallows_error_and_emits_provider_error_event():
     # Then: error event fired, exception was not propagated
     assert error_fired.wait(timeout=2), "PROVIDER_ERROR event was never fired"
     spy.on_error.assert_called_once()
+
+
+def test_get_hooks_returns_snapshot_copy():
+    clear_hooks()
+    hook = MagicMock(spec=Hook)
+    add_hooks([hook])
+
+    returned_hooks = get_hooks()
+    returned_hooks.clear()
+
+    assert get_hooks() == [hook]
+    clear_hooks()
+
+
+def test_immediate_handler_snapshots_provider_status_and_metadata(monkeypatch):
+    first_provider = MagicMock(spec=FeatureProvider)
+    first_provider.get_metadata.return_value = Metadata(name="first-provider")
+    second_provider = MagicMock(spec=FeatureProvider)
+    second_provider.get_metadata.return_value = Metadata(name="second-provider")
+
+    client = get_client("snapshot-domain")
+    calls = 0
+
+    def flip_provider():
+        nonlocal calls
+        calls += 1
+        return first_provider if calls == 1 else second_provider
+
+    monkeypatch.setattr(
+        type(client),
+        "provider",
+        property(lambda self: flip_provider()),
+    )
+    monkeypatch.setattr(
+        provider_registry,
+        "get_provider_status",
+        lambda p: (
+            ProviderStatus.READY if p is first_provider else ProviderStatus.NOT_READY
+        ),
+    )
+
+    fired = threading.Event()
+    received: list[EventDetails] = []
+
+    def handler(details: EventDetails):
+        received.append(details)
+        fired.set()
+
+    client.add_handler(ProviderEvent.PROVIDER_READY, handler)
+    assert fired.wait(timeout=2)
+    assert received == [EventDetails(provider_name="first-provider")]
+    client.remove_handler(ProviderEvent.PROVIDER_READY, handler)
+
+
+def test_concurrent_global_hooks_and_context_updates():
+    clear_hooks()
+    errors: list[Exception] = []
+
+    def hook_worker(idx: int):
+        try:
+            for _ in range(50):
+                add_hooks([MagicMock(spec=Hook)])
+                _ = get_hooks()
+        except Exception as exc:  # pragma: no cover - test failure diagnostic
+            errors.append(exc)
+
+    def context_worker(idx: int):
+        try:
+            for step in range(50):
+                set_evaluation_context(EvaluationContext(f"key-{idx}-{step}"))
+                ctx = get_evaluation_context()
+                assert isinstance(ctx, EvaluationContext)
+                set_transaction_context_propagator(
+                    ContextVarsTransactionContextPropagator()
+                )
+                assert isinstance(get_transaction_context(), EvaluationContext)
+        except Exception as exc:  # pragma: no cover - test failure diagnostic
+            errors.append(exc)
+
+    threads = [
+        *(threading.Thread(target=hook_worker, args=(i,)) for i in range(4)),
+        *(threading.Thread(target=context_worker, args=(i,)) for i in range(4)),
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    clear_hooks()
+    assert not errors

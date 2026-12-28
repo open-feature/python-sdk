@@ -109,15 +109,20 @@ def run_handlers_for_provider(
 def _run_immediate_handler(
     client: OpenFeatureClient, event: ProviderEvent, handler: EventHandler
 ) -> None:
+    from openfeature.provider._registry import provider_registry  # noqa: PLC0415
+
     status_to_event = {
         ProviderStatus.READY: ProviderEvent.PROVIDER_READY,
         ProviderStatus.ERROR: ProviderEvent.PROVIDER_ERROR,
         ProviderStatus.FATAL: ProviderEvent.PROVIDER_ERROR,
         ProviderStatus.STALE: ProviderEvent.PROVIDER_STALE,
     }
-    if event == status_to_event.get(client.get_provider_status()):
+    # Snapshot provider once so status and metadata come from the same instance.
+    provider = client.provider
+    status = provider_registry.get_provider_status(provider)
+    if event == status_to_event.get(status):
         _submit_handler(
-            handler, EventDetails(provider_name=client.provider.get_metadata().name)
+            handler, EventDetails(provider_name=provider.get_metadata().name)
         )
 
 
@@ -133,7 +138,6 @@ def _run_handler(handler: EventHandler, details: EventDetails) -> None:
 
 
 def clear() -> None:
-    with _global_lock:
+    with _global_lock, _client_lock:
         _global_handlers.clear()
-    with _client_lock:
         _client_handlers.clear()
