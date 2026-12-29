@@ -64,10 +64,13 @@ def add_client_handler(
         with _client_lock:
             handlers = _client_handlers[client][event]
             handlers.append(handler)
-        immediate_details = _get_immediate_notification(client, event)
+        immediate_provider = _get_immediate_provider(client, event)
 
-    if immediate_details is not None:
-        _submit_handler(handler, immediate_details)
+    if immediate_provider is not None:
+        _submit_handler(
+            handler,
+            EventDetails(provider_name=immediate_provider.get_metadata().name),
+        )
 
 
 def remove_client_handler(
@@ -84,10 +87,13 @@ def add_global_handler(event: ProviderEvent, handler: EventHandler) -> None:
     with _dispatch_lock:
         with _global_lock:
             _global_handlers[event].append(handler)
-        immediate_details = _get_immediate_notification(get_client(), event)
+        immediate_provider = _get_immediate_provider(get_client(), event)
 
-    if immediate_details is not None:
-        _submit_handler(handler, immediate_details)
+    if immediate_provider is not None:
+        _submit_handler(
+            handler,
+            EventDetails(provider_name=immediate_provider.get_metadata().name),
+        )
 
 
 def remove_global_handler(event: ProviderEvent, handler: EventHandler) -> None:
@@ -101,9 +107,6 @@ def run_handlers_for_provider(
     provider_details: ProviderEventDetails,
     before_snapshot: Callable[[], None] | None = None,
 ) -> None:
-    details = EventDetails.from_provider_event_details(
-        provider.get_metadata().name, provider_details
-    )
     with _dispatch_lock:
         if before_snapshot is not None:
             before_snapshot()
@@ -117,6 +120,12 @@ def run_handlers_for_provider(
                 tuple(_client_handlers[client].get(event, ())) for client in clients
             )
 
+    if not global_handlers and not any(client_handler_batches):
+        return
+
+    details = EventDetails.from_provider_event_details(
+        provider.get_metadata().name, provider_details
+    )
     for handler in global_handlers:
         _submit_handler(handler, details)
     for handlers in client_handler_batches:
@@ -124,9 +133,9 @@ def run_handlers_for_provider(
             _submit_handler(handler, details)
 
 
-def _get_immediate_notification(
+def _get_immediate_provider(
     client: OpenFeatureClient, event: ProviderEvent
-) -> EventDetails | None:
+) -> FeatureProvider | None:
     from openfeature.provider._registry import provider_registry  # noqa: PLC0415
 
     status_to_event = {
@@ -139,7 +148,7 @@ def _get_immediate_notification(
     provider = client.provider
     status = provider_registry.get_provider_status(provider)
     if event == status_to_event.get(status):
-        return EventDetails(provider_name=provider.get_metadata().name)
+        return provider
     return None
 
 

@@ -648,3 +648,24 @@ def test_overlapping_handler_registration_and_dispatch_delivers_ready_once():
         assert len(calls) == 1
         client.remove_handler(ProviderEvent.PROVIDER_READY, handler)
         clear_providers()
+
+
+def test_dispatch_updates_status_even_if_get_metadata_raises():
+    provider = MagicMock(spec=FeatureProvider)
+    provider.get_metadata.return_value = Metadata(name="flaky-metadata-provider")
+    set_provider_and_wait(provider)
+    assert provider_registry.get_provider_status(provider) == ProviderStatus.READY
+
+    client = get_client()
+    client.add_handler(ProviderEvent.PROVIDER_ERROR, lambda _: None)
+    provider.get_metadata.side_effect = RuntimeError("metadata unavailable")
+
+    with pytest.raises(RuntimeError, match="metadata unavailable"):
+        provider_registry.dispatch_event(
+            provider,
+            ProviderEvent.PROVIDER_ERROR,
+            ProviderEventDetails(error_code=ErrorCode.PROVIDER_FATAL),
+        )
+
+    assert provider_registry.get_provider_status(provider) == ProviderStatus.FATAL
+    clear_providers()
