@@ -1,3 +1,7 @@
+from types import MappingProxyType
+
+import pytest
+
 from openfeature.exception import ErrorCode
 from openfeature.flag_evaluation import (
     FlagEvaluationDetails,
@@ -73,8 +77,10 @@ def test_to_flag_evaluation_details_copies_flag_metadata():
     )
 
     details = resolution.to_flag_evaluation_details("my-flag")
-    assert isinstance(details.flag_metadata, dict)
-    details.flag_metadata["env"] = "mutated"
+    assert isinstance(details.flag_metadata, MappingProxyType)
+    with pytest.raises(TypeError):
+        details.flag_metadata["env"] = "mutated"  # type: ignore[index]
 
-    assert source_metadata == {"env": "prod"}
-    assert resolution.flag_metadata == {"env": "prod"}
+    source_metadata["env"] = "mutated-source"
+    assert details.flag_metadata == {"env": "prod"}
+    assert resolution.flag_metadata["env"] == "mutated-source"

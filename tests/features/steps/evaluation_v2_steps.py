@@ -6,6 +6,7 @@ import copy
 import json
 import threading
 import typing
+from collections.abc import Callable, Coroutine
 
 from behave import given, then, use_step_matcher, when
 
@@ -16,6 +17,7 @@ from openfeature.exception import ProviderFatalError
 from openfeature.flag_evaluation import FlagEvaluationOptions
 from openfeature.hook import Hook, HookContext, HookHints
 from openfeature.provider import Metadata
+from openfeature.provider._registry import provider_registry
 from openfeature.provider.no_op_provider import NoOpProvider
 
 use_step_matcher("re")
@@ -183,18 +185,56 @@ def step_impl_evaluate_with_options(context: typing.Any) -> None:
     context.evaluation = method(key, default_value, eval_ctx, eval_opts)
 
 
+async def _eval_async_with_heartbeat(
+    provider: typing.Any,
+    async_resolver_name: str,
+    eval_call: Callable[[], Coroutine[typing.Any, typing.Any, typing.Any]],
+) -> tuple[typing.Any, int]:
+    orig_resolver = getattr(provider, async_resolver_name)
+
+    async def _delayed_resolver(*args: typing.Any, **kwargs: typing.Any) -> typing.Any:
+        await asyncio.sleep(0.02)
+        return await orig_resolver(*args, **kwargs)
+
+    ticks = 0
+    done = asyncio.Event()
+
+    async def _heartbeat() -> None:
+        nonlocal ticks
+        while not done.is_set():
+            ticks += 1
+            await asyncio.sleep(0.002)
+
+    setattr(provider, async_resolver_name, _delayed_resolver)
+    heartbeat_task = asyncio.create_task(_heartbeat())
+    try:
+        # Yield once so heartbeat starts before awaiting flag evaluation.
+        await asyncio.sleep(0)
+        result = await eval_call()
+    finally:
+        done.set()
+        await heartbeat_task
+        setattr(provider, async_resolver_name, orig_resolver)
+    return result, ticks
+
+
 @when("the flag was evaluated with details asynchronously")
 def step_impl_evaluate_async(context: typing.Any) -> None:
     client = context.client
     flag_type, key, default_value = context.flag
+    kind = flag_type.lower()
     eval_ctx = getattr(context, "eval_context", None)
     eval_opts = getattr(context, "eval_options", None)
-    method = getattr(client, f"get_{flag_type.lower()}_details_async")
+    method = getattr(client, f"get_{kind}_details_async")
+    provider = provider_registry.get_provider(client.domain)
 
-    async def _run() -> typing.Any:
-        return await method(key, default_value, eval_ctx, eval_opts)
-
-    context.evaluation = asyncio.run(_run())
+    context.evaluation, context.async_heartbeat_ticks = asyncio.run(
+        _eval_async_with_heartbeat(
+            provider,
+            f"resolve_{kind}_details_async",
+            lambda: method(key, default_value, eval_ctx, eval_opts),
+        )
+    )
     context.async_completed = True
 
 
@@ -283,12 +323,16 @@ def step_impl_context_unmodified(context: typing.Any) -> None:
 
 @then("the evaluation details should be immutable")
 def step_impl_details_immutable(context: typing.Any) -> None:
-    # Verify that flag_metadata returned in FlagEvaluationDetails is isolated
-    # from the flag's stored metadata so caller mutations do not leak back.
+    # Verify returned flag_metadata rejects direct mutation and remains isolated
+    # from the flag's stored metadata across repeated evaluations.
     metadata_details = context.client.get_boolean_details("metadata-flag", True)
     snapshot = dict(metadata_details.flag_metadata)
-    if isinstance(metadata_details.flag_metadata, dict):
+    try:
         metadata_details.flag_metadata["mutated"] = "yes"
+    except TypeError:
+        pass
+    else:
+        raise AssertionError("expected flag_metadata to reject item assignment")
     fresh_details = context.client.get_boolean_details("metadata-flag", True)
     assert dict(fresh_details.flag_metadata) == snapshot
 
@@ -296,6 +340,9 @@ def step_impl_details_immutable(context: typing.Any) -> None:
 @then("the evaluation should complete without blocking")
 def step_impl_async_completed(context: typing.Any) -> None:
     assert context.async_completed is True
+    assert context.async_heartbeat_ticks >= 2, (
+        f"expected concurrent event-loop ticks while awaiting evaluation, got {context.async_heartbeat_ticks}"
+    )
 
 
 use_step_matcher("parse")

@@ -3,6 +3,7 @@ from __future__ import annotations
 import typing
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from types import MappingProxyType
 
 from openfeature._backports.strenum import StrEnum
 from openfeature.exception import ErrorCode, OpenFeatureError
@@ -55,7 +56,7 @@ class FlagEvaluationDetails(typing.Generic[T_co]):
     flag_key: str
     value: T_co
     variant: str | None = None
-    flag_metadata: FlagMetadata = field(default_factory=dict)
+    flag_metadata: FlagMetadata = field(default_factory=lambda: MappingProxyType({}))
     reason: str | Reason | None = None
     error_code: ErrorCode | None = None
     error_message: str | None = None
@@ -94,7 +95,7 @@ class FlagResolutionDetails(typing.Generic[U_co]):
             flag_key=flag_key,
             value=self.value,
             variant=self.variant,
-            flag_metadata=dict(self.flag_metadata),
+            flag_metadata=MappingProxyType(dict(self.flag_metadata)),
             reason=self.reason,
             error_code=self.error_code,
             error_message=self.error_message,
