@@ -28,6 +28,7 @@ from openfeature.provider._registry import provider_registry
 from openfeature.provider.no_op_provider import NoOpProvider
 from openfeature.transaction_context import (
     ContextVarsTransactionContextPropagator,
+    clear_transaction_context_propagator,
     get_transaction_context,
     set_transaction_context_propagator,
 )
@@ -570,6 +571,7 @@ def test_immediate_handler_snapshots_provider_status_and_metadata(monkeypatch):
 
 def test_concurrent_global_hooks_and_context_updates():
     clear_hooks()
+    original_context = get_evaluation_context()
     errors: list[Exception] = []
 
     def hook_worker(idx: int):
@@ -597,10 +599,52 @@ def test_concurrent_global_hooks_and_context_updates():
         *(threading.Thread(target=hook_worker, args=(i,)) for i in range(4)),
         *(threading.Thread(target=context_worker, args=(i,)) for i in range(4)),
     ]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join()
+    try:
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
 
-    clear_hooks()
-    assert not errors
+        assert len(get_hooks()) == 200
+        assert not errors
+    finally:
+        clear_hooks()
+        set_evaluation_context(original_context)
+        clear_transaction_context_propagator()
+
+
+def test_overlapping_handler_registration_and_dispatch_delivers_ready_once():
+    for _ in range(50):
+        provider = MagicMock(spec=FeatureProvider)
+        provider.get_metadata.return_value = Metadata(name="overlap-provider")
+        init_started = threading.Event()
+        release_init = threading.Event()
+
+        def init(ctx, started=init_started, release=release_init):
+            started.set()
+            release.wait(timeout=2)
+
+        provider.initialize.side_effect = init
+        set_provider(provider)
+        assert init_started.wait(timeout=2)
+
+        client = get_client()
+        calls: list[EventDetails] = []
+        done = threading.Event()
+
+        def handler(details: EventDetails, recorded=calls, event=done):
+            recorded.append(details)
+            event.set()
+
+        reg_thread = threading.Thread(
+            target=client.add_handler,
+            args=(ProviderEvent.PROVIDER_READY, handler),
+        )
+        release_init.set()
+        reg_thread.start()
+        reg_thread.join(timeout=2)
+        assert done.wait(timeout=2)
+        time.sleep(0.02)
+        assert len(calls) == 1
+        client.remove_handler(ProviderEvent.PROVIDER_READY, handler)
+        clear_providers()
