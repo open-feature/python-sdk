@@ -94,7 +94,7 @@ class FlagResolutionDetails(typing.Generic[U_co]):
             flag_key=flag_key,
             value=self.value,
             variant=self.variant,
-            flag_metadata=self.flag_metadata,
+            flag_metadata=dict(self.flag_metadata),
             reason=self.reason,
             error_code=self.error_code,
             error_message=self.error_message,

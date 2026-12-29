@@ -1,5 +1,9 @@
 from openfeature.exception import ErrorCode
-from openfeature.flag_evaluation import FlagEvaluationDetails, Reason
+from openfeature.flag_evaluation import (
+    FlagEvaluationDetails,
+    FlagResolutionDetails,
+    Reason,
+)
 
 
 def test_evaluation_details_reason_should_be_a_string():
@@ -58,3 +62,19 @@ def test_evaluation_details_reason_should_be_a_string_when_set():
 
 def test_reason_str():
     assert str(Reason.DEFAULT) == "DEFAULT"
+
+
+def test_to_flag_evaluation_details_copies_flag_metadata():
+    source_metadata = {"env": "prod"}
+    resolution = FlagResolutionDetails(
+        value=True,
+        reason=Reason.STATIC,
+        flag_metadata=source_metadata,
+    )
+
+    details = resolution.to_flag_evaluation_details("my-flag")
+    assert isinstance(details.flag_metadata, dict)
+    details.flag_metadata["env"] = "mutated"
+
+    assert source_metadata == {"env": "prod"}
+    assert resolution.flag_metadata == {"env": "prod"}

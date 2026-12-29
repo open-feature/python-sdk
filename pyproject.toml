@@ -133,7 +133,7 @@ tasks.cov-report = "coverage xml"
 tasks.cov = [ "test-cov", "cov-report" ]
 tasks.e2e = [
   { cmd = "git submodule update --init --recursive" },
-  { cmd = "cp spec/specification/assets/gherkin/* tests/features/" },
+  { cmd = "cp spec/specification/assets/gherkin/*.feature tests/features/" },
   { cmd = "behave tests/features/" },
   { cmd = "rm tests/features/*.feature" },
 ]
