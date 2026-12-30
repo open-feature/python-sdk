@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import copy
 import typing
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 
 from openfeature._backports.strenum import StrEnum
@@ -50,45 +50,34 @@ FlagValueType: typing.TypeAlias = (
 )
 
 
-class _ReadOnlyMetadata(Mapping[str, FlagMetadataValue]):
-    """Immutable mapping wrapper compatible with deepcopy, pickle, and dataclasses.asdict."""
-
-    __slots__ = ("_data",)
+class _ReadOnlyMetadata(dict[str, FlagMetadataValue]):
+    """Immutable dict subclass compatible with json.dumps, asdict, deepcopy, and pickle."""
 
     def __init__(self, data: Mapping[str, FlagMetadataValue] | None = None) -> None:
-        self._data: dict[str, FlagMetadataValue] = (
-            dict(data) if data is not None else {}
-        )
+        super().__init__(data if data is not None else {})
 
-    def __getitem__(self, key: str) -> FlagMetadataValue:
-        return self._data[key]
+    def _immutable(self, *_: object, **__: object) -> typing.NoReturn:
+        raise TypeError("'flag_metadata' is immutable")
 
-    def __iter__(self) -> Iterator[str]:
-        return iter(self._data)
+    __setitem__ = _immutable
+    __delitem__ = _immutable
+    pop = _immutable
+    popitem = _immutable
+    clear = _immutable
+    update = _immutable
+    setdefault = _immutable
+    __ior__ = _immutable
 
-    def __len__(self) -> int:
-        return len(self._data)
-
-    def __contains__(self, key: object) -> bool:
-        return key in self._data
-
-    def __repr__(self) -> str:
-        return repr(self._data)
-
-    def __eq__(self, other: object) -> bool:
-        if isinstance(other, _ReadOnlyMetadata):
-            return self._data == other._data
-        if isinstance(other, Mapping):
-            return self._data == dict(other)
-        return NotImplemented
+    def __copy__(self) -> _ReadOnlyMetadata:
+        return _ReadOnlyMetadata(self)
 
     def __deepcopy__(self, memo: dict[int, typing.Any]) -> _ReadOnlyMetadata:
-        return _ReadOnlyMetadata(copy.deepcopy(self._data, memo))
+        return _ReadOnlyMetadata(copy.deepcopy(dict(self), memo))
 
     def __reduce__(
         self,
     ) -> tuple[type[_ReadOnlyMetadata], tuple[dict[str, FlagMetadataValue]]]:
-        return (_ReadOnlyMetadata, (dict(self._data),))
+        return (_ReadOnlyMetadata, (dict(self),))
 
 
 T_co = typing.TypeVar("T_co", covariant=True)

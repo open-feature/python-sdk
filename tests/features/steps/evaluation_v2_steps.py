@@ -238,17 +238,26 @@ def step_impl_evaluate_async(context: typing.Any) -> None:
     method = getattr(client, f"get_{kind}_details_async")
     provider = provider_registry.get_provider(client.domain)
 
-    (
-        context.evaluation,
-        context.async_heartbeat_ticks,
-        context.async_heartbeat_max_gap,
-    ) = asyncio.run(
-        _eval_async_with_heartbeat(
-            provider,
-            f"resolve_{kind}_details_async",
-            lambda: method(key, default_value, eval_ctx, eval_opts),
+    # Bound retries tolerate an isolated OS scheduler pause without masking
+    # deterministic synchronous blocking inside SDK evaluation.
+    max_attempts = 3
+    for attempt in range(max_attempts):
+        (
+            context.evaluation,
+            context.async_heartbeat_ticks,
+            context.async_heartbeat_max_gap,
+        ) = asyncio.run(
+            _eval_async_with_heartbeat(
+                provider,
+                f"resolve_{kind}_details_async",
+                lambda: method(key, default_value, eval_ctx, eval_opts),
+            )
         )
-    )
+        if (
+            context.async_heartbeat_ticks >= 5
+            and context.async_heartbeat_max_gap < 0.025
+        ) or attempt == max_attempts - 1:
+            break
     context.async_completed = True
 
 

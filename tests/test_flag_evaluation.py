@@ -1,5 +1,6 @@
 import copy
 import dataclasses
+import json
 import pickle
 from collections.abc import Mapping
 
@@ -88,7 +89,9 @@ def test_to_flag_evaluation_details_copies_flag_metadata():
     assert details.flag_metadata == {"env": "prod"}
     assert resolution.flag_metadata["env"] == "mutated-source"
 
-    assert dataclasses.asdict(details)["flag_metadata"] == {"env": "prod"}
+    asdict_details = dataclasses.asdict(details)
+    assert asdict_details["flag_metadata"] == {"env": "prod"}
+    assert json.loads(json.dumps(asdict_details))["flag_metadata"] == {"env": "prod"}
     assert copy.deepcopy(details) == details
     assert pickle.loads(pickle.dumps(details)) == details  # noqa: S301
 
