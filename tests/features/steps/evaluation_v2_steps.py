@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import copy
+import itertools
 import json
 import threading
 import typing
@@ -189,20 +190,22 @@ async def _eval_async_with_heartbeat(
     provider: typing.Any,
     async_resolver_name: str,
     eval_call: Callable[[], Coroutine[typing.Any, typing.Any, typing.Any]],
-) -> tuple[typing.Any, int]:
+) -> tuple[typing.Any, int, float]:
     orig_resolver = getattr(provider, async_resolver_name)
 
     async def _delayed_resolver(*args: typing.Any, **kwargs: typing.Any) -> typing.Any:
-        await asyncio.sleep(0.02)
+        await asyncio.sleep(0.05)
         return await orig_resolver(*args, **kwargs)
 
-    ticks = 0
+    loop = asyncio.get_running_loop()
+    tick_times: list[float] = []
+    collecting = False
     done = asyncio.Event()
 
     async def _heartbeat() -> None:
-        nonlocal ticks
         while not done.is_set():
-            ticks += 1
+            if collecting:
+                tick_times.append(loop.time())
             await asyncio.sleep(0.002)
 
     setattr(provider, async_resolver_name, _delayed_resolver)
@@ -210,12 +213,19 @@ async def _eval_async_with_heartbeat(
     try:
         # Yield once so heartbeat starts before awaiting flag evaluation.
         await asyncio.sleep(0)
+        collecting = True
+        eval_start = loop.time()
         result = await eval_call()
+        eval_end = loop.time()
     finally:
+        collecting = False
         done.set()
         await heartbeat_task
         setattr(provider, async_resolver_name, orig_resolver)
-    return result, ticks
+
+    boundaries = [eval_start, *tick_times, eval_end]
+    max_gap = max(b - a for a, b in itertools.pairwise(boundaries))
+    return result, len(tick_times), max_gap
 
 
 @when("the flag was evaluated with details asynchronously")
@@ -228,7 +238,11 @@ def step_impl_evaluate_async(context: typing.Any) -> None:
     method = getattr(client, f"get_{kind}_details_async")
     provider = provider_registry.get_provider(client.domain)
 
-    context.evaluation, context.async_heartbeat_ticks = asyncio.run(
+    (
+        context.evaluation,
+        context.async_heartbeat_ticks,
+        context.async_heartbeat_max_gap,
+    ) = asyncio.run(
         _eval_async_with_heartbeat(
             provider,
             f"resolve_{kind}_details_async",
@@ -340,8 +354,11 @@ def step_impl_details_immutable(context: typing.Any) -> None:
 @then("the evaluation should complete without blocking")
 def step_impl_async_completed(context: typing.Any) -> None:
     assert context.async_completed is True
-    assert context.async_heartbeat_ticks >= 2, (
+    assert context.async_heartbeat_ticks >= 5, (
         f"expected concurrent event-loop ticks while awaiting evaluation, got {context.async_heartbeat_ticks}"
+    )
+    assert context.async_heartbeat_max_gap < 0.025, (
+        f"expected non-blocking heartbeat gaps < 0.025s during evaluation, got {context.async_heartbeat_max_gap:.4f}s"
     )
 
 
