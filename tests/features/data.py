@@ -20,6 +20,59 @@ def context_func(flag: InMemoryFlag, evaluation_context: EvaluationContext):
     )
 
 
+def targeted_zero_evaluator(flag: InMemoryFlag, evaluation_context: EvaluationContext):
+    if evaluation_context.attributes.get("email") == "ballmer@macrosoft.com":
+        return FlagResolutionDetails(
+            value=flag.variants["zero"],
+            reason=Reason.TARGETING_MATCH,
+            variant="zero",
+            flag_metadata=flag.flag_metadata,
+        )
+
+    return FlagResolutionDetails(
+        value=flag.variants[flag.default_variant],
+        reason=Reason.DEFAULT,
+        variant=flag.default_variant,
+        flag_metadata=flag.flag_metadata,
+    )
+
+
+def complex_targeting_evaluator(
+    flag: InMemoryFlag, evaluation_context: EvaluationContext
+):
+    attrs = evaluation_context.attributes
+    email = attrs.get("email")
+    customer = attrs.get("customer")
+    age = attrs.get("age")
+    if (
+        email == "ballmer@macrosoft.com"
+        and customer is False
+        and isinstance(age, int | float)
+        and not isinstance(age, bool)
+        and age > 10
+    ):
+        return FlagResolutionDetails(
+            value=flag.variants["internal"],
+            reason=Reason.TARGETING_MATCH,
+            variant="internal",
+            flag_metadata=flag.flag_metadata,
+        )
+
+    return FlagResolutionDetails(
+        value=flag.variants[flag.default_variant],
+        reason=Reason.DEFAULT,
+        variant=flag.default_variant,
+        flag_metadata=flag.flag_metadata,
+    )
+
+
+OBJECT_TEMPLATE = {
+    "showImages": True,
+    "title": "Check out these pics!",
+    "imagesPerPage": 100,
+}
+
+
 IN_MEMORY_FLAGS = {
     "boolean-flag": InMemoryFlag(
         state=InMemoryFlag.State.ENABLED,
@@ -50,13 +103,95 @@ IN_MEMORY_FLAGS = {
         default_variant="template",
         variants={
             "empty": {},
-            "template": {
-                "showImages": True,
-                "title": "Check out these pics!",
-                "imagesPerPage": 100,
-            },
+            "template": OBJECT_TEMPLATE,
         },
         context_evaluator=None,
+    ),
+    "boolean-zero-flag": InMemoryFlag(
+        state=InMemoryFlag.State.ENABLED,
+        default_variant="zero",
+        variants={"zero": False, "non-zero": True},
+    ),
+    "string-zero-flag": InMemoryFlag(
+        state=InMemoryFlag.State.ENABLED,
+        default_variant="zero",
+        variants={"zero": "", "non-zero": "str"},
+    ),
+    "integer-zero-flag": InMemoryFlag(
+        state=InMemoryFlag.State.ENABLED,
+        default_variant="zero",
+        variants={"zero": 0, "non-zero": 1},
+    ),
+    "float-zero-flag": InMemoryFlag(
+        state=InMemoryFlag.State.ENABLED,
+        default_variant="zero",
+        variants={"zero": 0.0, "non-zero": 1.0},
+    ),
+    "object-zero-flag": InMemoryFlag(
+        state=InMemoryFlag.State.ENABLED,
+        default_variant="zero",
+        variants={"zero": {}, "non-zero": OBJECT_TEMPLATE},
+    ),
+    "boolean-targeted-zero-flag": InMemoryFlag(
+        state=InMemoryFlag.State.ENABLED,
+        default_variant="zero",
+        variants={"zero": False, "non-zero": True},
+        context_evaluator=targeted_zero_evaluator,
+    ),
+    "string-targeted-zero-flag": InMemoryFlag(
+        state=InMemoryFlag.State.ENABLED,
+        default_variant="zero",
+        variants={"zero": "", "non-zero": "str"},
+        context_evaluator=targeted_zero_evaluator,
+    ),
+    "integer-targeted-zero-flag": InMemoryFlag(
+        state=InMemoryFlag.State.ENABLED,
+        default_variant="zero",
+        variants={"zero": 0, "non-zero": 1},
+        context_evaluator=targeted_zero_evaluator,
+    ),
+    "float-targeted-zero-flag": InMemoryFlag(
+        state=InMemoryFlag.State.ENABLED,
+        default_variant="zero",
+        variants={"zero": 0.0, "non-zero": 1.0},
+        context_evaluator=targeted_zero_evaluator,
+    ),
+    "object-targeted-zero-flag": InMemoryFlag(
+        state=InMemoryFlag.State.ENABLED,
+        default_variant="zero",
+        variants={"zero": {}, "non-zero": OBJECT_TEMPLATE},
+        context_evaluator=targeted_zero_evaluator,
+    ),
+    "complex-targeted": InMemoryFlag(
+        state=InMemoryFlag.State.ENABLED,
+        default_variant="external",
+        variants={"internal": "INTERNAL", "external": "EXTERNAL"},
+        context_evaluator=complex_targeting_evaluator,
+    ),
+    "boolean-disabled-flag": InMemoryFlag(
+        state=InMemoryFlag.State.DISABLED,
+        default_variant="on",
+        variants={"on": True, "off": False},
+    ),
+    "string-disabled-flag": InMemoryFlag(
+        state=InMemoryFlag.State.DISABLED,
+        default_variant="greeting",
+        variants={"greeting": "hi", "parting": "bye"},
+    ),
+    "integer-disabled-flag": InMemoryFlag(
+        state=InMemoryFlag.State.DISABLED,
+        default_variant="ten",
+        variants={"one": 1, "ten": 10},
+    ),
+    "float-disabled-flag": InMemoryFlag(
+        state=InMemoryFlag.State.DISABLED,
+        default_variant="half",
+        variants={"tenth": 0.1, "half": 0.5},
+    ),
+    "object-disabled-flag": InMemoryFlag(
+        state=InMemoryFlag.State.DISABLED,
+        default_variant="template",
+        variants={"empty": {}, "template": OBJECT_TEMPLATE},
     ),
     "context-aware": InMemoryFlag(
         state=InMemoryFlag.State.ENABLED,

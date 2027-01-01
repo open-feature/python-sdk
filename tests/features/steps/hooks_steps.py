@@ -54,7 +54,7 @@ def convert_value_from_key_and_flag_type(value, key, flag_type):
     if value in ("None", "null"):
         return None
     if flag_type.lower() == "boolean":
-        return bool(value)
+        return value.lower() == "true"
     elif flag_type.lower() == "integer":
         return int(value)
     elif flag_type.lower() == "float":

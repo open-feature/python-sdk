@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import typing
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -42,10 +43,42 @@ class Reason(StrEnum):
     UNKNOWN = "UNKNOWN"
 
 
-FlagMetadata = Mapping[str, bool | int | float | str]
+FlagMetadataValue: typing.TypeAlias = bool | int | float | str
+FlagMetadata = Mapping[str, FlagMetadataValue]
 FlagValueType: typing.TypeAlias = (
     bool | int | float | str | Sequence["FlagValueType"] | Mapping[str, "FlagValueType"]
 )
+
+
+class _ReadOnlyMetadata(dict[str, FlagMetadataValue]):
+    """Immutable dict subclass compatible with json.dumps, asdict, deepcopy, and pickle."""
+
+    def __init__(self, data: Mapping[str, FlagMetadataValue] | None = None) -> None:
+        super().__init__(data if data is not None else {})
+
+    def _immutable(self, *_: object, **__: object) -> typing.NoReturn:
+        raise TypeError("'flag_metadata' is immutable")
+
+    __setitem__ = _immutable
+    __delitem__ = _immutable
+    pop = _immutable
+    popitem = _immutable
+    clear = _immutable
+    update = _immutable
+    setdefault = _immutable
+    __ior__ = _immutable
+
+    def __copy__(self) -> _ReadOnlyMetadata:
+        return _ReadOnlyMetadata(self)
+
+    def __deepcopy__(self, memo: dict[int, typing.Any]) -> _ReadOnlyMetadata:
+        return _ReadOnlyMetadata(copy.deepcopy(dict(self), memo))
+
+    def __reduce__(
+        self,
+    ) -> tuple[type[_ReadOnlyMetadata], tuple[dict[str, FlagMetadataValue]]]:
+        return (_ReadOnlyMetadata, (dict(self),))
+
 
 T_co = typing.TypeVar("T_co", covariant=True)
 
@@ -55,7 +88,7 @@ class FlagEvaluationDetails(typing.Generic[T_co]):
     flag_key: str
     value: T_co
     variant: str | None = None
-    flag_metadata: FlagMetadata = field(default_factory=dict)
+    flag_metadata: FlagMetadata = field(default_factory=_ReadOnlyMetadata)
     reason: str | Reason | None = None
     error_code: ErrorCode | None = None
     error_message: str | None = None
@@ -94,7 +127,7 @@ class FlagResolutionDetails(typing.Generic[U_co]):
             flag_key=flag_key,
             value=self.value,
             variant=self.variant,
-            flag_metadata=self.flag_metadata,
+            flag_metadata=_ReadOnlyMetadata(self.flag_metadata),
             reason=self.reason,
             error_code=self.error_code,
             error_message=self.error_message,

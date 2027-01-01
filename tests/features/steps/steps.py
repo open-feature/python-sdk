@@ -278,7 +278,7 @@ def step_impl_reason(context, expected_value):
 
 @when(
     'a non-existent string flag with key "{flag_key}" is evaluated with details and a '
-    'default value "{default_value}"'
+    'fallback value "{default_value}"'
 )
 def step_impl_non_existing(context, flag_key, default_value):
     context.flag_key = flag_key
@@ -290,7 +290,7 @@ def step_impl_non_existing(context, flag_key, default_value):
 
 @when(
     'a string flag with key "{flag_key}" is evaluated as an integer, with details and a'
-    " default value {default_value:d}"
+    " fallback value {default_value:d}"
 )
 def step_impl_string_with_details(context, flag_key, default_value):
     context.flag_key = flag_key
