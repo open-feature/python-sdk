@@ -97,6 +97,51 @@ async def test_should_resolve_boolean_flag_from_in_memory():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "flag_type, configured_value, default_value",
+    [
+        ("boolean", True, False),
+        ("string", "configured", "fallback"),
+        ("integer", 100, 0),
+        ("float", 10.23, 0.0),
+        ("object", {"configured": True}, {}),
+        ("object", ["configured"], []),
+    ],
+    ids=["boolean", "string", "integer", "float", "mapping", "list"],
+)
+@pytest.mark.parametrize("with_evaluator", [False, True])
+async def test_should_return_default_for_disabled_flag(
+    flag_type, configured_value, default_value, with_evaluator
+):
+    context_evaluator = MagicMock()
+    provider = InMemoryProvider(
+        {
+            "Key": InMemoryFlag(
+                "configured",
+                {"configured": configured_value},
+                state=InMemoryFlag.State.DISABLED,
+                context_evaluator=context_evaluator if with_evaluator else None,
+            )
+        }
+    )
+
+    resolve = getattr(provider, f"resolve_{flag_type}_details")
+    resolve_async = getattr(provider, f"resolve_{flag_type}_details_async")
+    flag_sync = resolve(flag_key="Key", default_value=default_value)
+    flag_async = await resolve_async(flag_key="Key", default_value=default_value)
+
+    assert flag_sync == flag_async
+    for flag in (flag_sync, flag_async):
+        assert flag.value == default_value
+        assert type(flag.value) is type(default_value)
+        assert flag.reason == Reason.DISABLED
+        assert flag.variant is None
+        assert flag.error_code is None
+        assert flag.error_message is None
+    context_evaluator.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_should_resolve_integer_flag_from_in_memory():
     # Given
     provider = InMemoryProvider(
