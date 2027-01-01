@@ -142,6 +142,33 @@ async def test_should_return_default_for_disabled_flag(
 
 
 @pytest.mark.asyncio
+async def test_should_return_flag_metadata_for_disabled_flag():
+    metadata = {"scope": "billing", "version": 2}
+    provider = InMemoryProvider(
+        {
+            "Key": InMemoryFlag(
+                "configured",
+                {"configured": True},
+                flag_metadata=metadata,
+                state=InMemoryFlag.State.DISABLED,
+            )
+        }
+    )
+
+    flag_sync = provider.resolve_boolean_details(flag_key="Key", default_value=False)
+    flag_async = await provider.resolve_boolean_details_async(
+        flag_key="Key", default_value=False
+    )
+
+    assert flag_sync == flag_async
+    for flag in (flag_sync, flag_async):
+        assert flag.value is False
+        assert flag.reason == Reason.DISABLED
+        assert flag.variant is None
+        assert flag.flag_metadata == metadata
+
+
+@pytest.mark.asyncio
 async def test_should_resolve_integer_flag_from_in_memory():
     # Given
     provider = InMemoryProvider(
