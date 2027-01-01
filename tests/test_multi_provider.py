@@ -4,7 +4,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from openfeature import api
+from openfeature import _event_support, api
 from openfeature.evaluation_context import EvaluationContext
 from openfeature.event import ProviderEvent, ProviderEventDetails
 from openfeature.exception import ErrorCode, GeneralError
@@ -24,6 +24,12 @@ from openfeature.provider import (
     ProviderEntry,
     ProviderStatus,
 )
+
+
+@pytest.fixture
+def synchronous_event_handlers(monkeypatch):
+    """Run event handlers on the emitting thread, so calls can be counted exactly."""
+    monkeypatch.setattr(_event_support, "_submit_handler", _event_support._run_handler)
 
 
 class BooleanProvider(AbstractProvider):
@@ -479,7 +485,7 @@ def test_multi_provider_isolates_provider_hooks_and_runs_lifecycle():
         strategy=FirstMatchStrategy(),
     )
 
-    api.set_provider(multi_provider)
+    api.set_provider_and_wait(multi_provider)
     client = api.get_client()
     result = client.get_boolean_details(
         "flagKey",
@@ -517,7 +523,7 @@ def test_multi_provider_does_not_run_unused_provider_hooks():
         strategy=FirstMatchStrategy(),
     )
 
-    api.set_provider(multi_provider)
+    api.set_provider_and_wait(multi_provider)
     client = api.get_client()
     result = client.get_boolean_details("flagKey", False)
 
@@ -526,7 +532,9 @@ def test_multi_provider_does_not_run_unused_provider_hooks():
     assert second_hook.events == []
 
 
-def test_multi_provider_aggregates_status_and_deduplicates_events():
+def test_multi_provider_aggregates_status_and_deduplicates_events(
+    synchronous_event_handlers,
+):
     first_provider = BooleanProvider("first")
     second_provider = BooleanProvider("second")
     multi_provider = MultiProvider(
@@ -536,7 +544,7 @@ def test_multi_provider_aggregates_status_and_deduplicates_events():
         ]
     )
 
-    api.set_provider(multi_provider)
+    api.set_provider_and_wait(multi_provider)
     client = api.get_client()
     spy = MagicMock()
     client.add_handler(ProviderEvent.PROVIDER_READY, spy.provider_ready)
@@ -573,7 +581,9 @@ def test_multi_provider_aggregates_status_and_deduplicates_events():
     assert spy.provider_ready.call_count == 1
 
 
-def test_multi_provider_forwards_configuration_changed_events():
+def test_multi_provider_forwards_configuration_changed_events(
+    synchronous_event_handlers,
+):
     first_provider = BooleanProvider("first")
     second_provider = BooleanProvider("second")
     multi_provider = MultiProvider(
@@ -583,7 +593,7 @@ def test_multi_provider_forwards_configuration_changed_events():
         ]
     )
 
-    api.set_provider(multi_provider)
+    api.set_provider_and_wait(multi_provider)
     client = api.get_client()
     spy = MagicMock()
     client.add_handler(
@@ -611,7 +621,7 @@ def test_multi_provider_reports_not_ready_after_shutdown():
         ]
     )
 
-    api.set_provider(multi_provider)
+    api.set_provider_and_wait(multi_provider)
 
     api.shutdown()
 
@@ -627,7 +637,7 @@ def test_multi_provider_track_delegates_to_all_ready_providers():
             ProviderEntry(second_provider, name="second"),
         ]
     )
-    api.set_provider(multi_provider)
+    api.set_provider_and_wait(multi_provider)
 
     first_provider.track = MagicMock()
     second_provider.track = MagicMock()
@@ -673,7 +683,7 @@ def test_multi_provider_track_catches_provider_errors():
             ProviderEntry(second_provider, name="second"),
         ]
     )
-    api.set_provider(multi_provider)
+    api.set_provider_and_wait(multi_provider)
 
     first_provider.track = MagicMock(side_effect=RuntimeError("track boom"))
     second_provider.track = MagicMock()

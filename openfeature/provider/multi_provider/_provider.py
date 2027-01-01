@@ -37,10 +37,8 @@ from openfeature.track import TrackingEventDetails
 from ._strategies import (
     EvaluationStrategy,
     FirstMatchStrategy,
-    RunMode,
     T,
     _ProviderEvaluation,
-    _build_aggregated_error,
 )
 
 logger = logging.getLogger("openfeature")
@@ -480,8 +478,13 @@ class MultiProvider(AbstractProvider):
             resolved_context = provider_context.merge(before_context)
             resolution = resolve_fn(provider, flag_key, default_value, resolved_context)
             flag_evaluation = resolution.to_flag_evaluation_details(flag_key)
-            if err := flag_evaluation.get_exception():
-                error_hooks(flag_type, err, reversed_hook_contexts, runtime.hook_hints)
+            if resolution_error := flag_evaluation.get_exception():
+                error_hooks(
+                    flag_type,
+                    resolution_error,
+                    reversed_hook_contexts,
+                    runtime.hook_hints,
+                )
                 return _ProviderEvaluation(
                     provider_name=provider_name, provider=provider, result=resolution
                 )
@@ -551,8 +554,13 @@ class MultiProvider(AbstractProvider):
                 provider, flag_key, default_value, resolved_context
             )
             flag_evaluation = resolution.to_flag_evaluation_details(flag_key)
-            if err := flag_evaluation.get_exception():
-                error_hooks(flag_type, err, reversed_hook_contexts, runtime.hook_hints)
+            if resolution_error := flag_evaluation.get_exception():
+                error_hooks(
+                    flag_type,
+                    resolution_error,
+                    reversed_hook_contexts,
+                    runtime.hook_hints,
+                )
                 return _ProviderEvaluation(
                     provider_name=provider_name, provider=provider, result=resolution
                 )

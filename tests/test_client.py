@@ -1,32 +1,52 @@
 import inspect
+import threading
 import time
 import types
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, Mock
 
 import pytest
 
-from openfeature import api
+from openfeature import _event_support, api
+from openfeature import client as client_module
 from openfeature.api import (
     add_hooks,
     clear_hooks,
     get_client,
     set_evaluation_context,
     set_provider,
+    set_provider_and_wait,
     set_transaction_context,
 )
 from openfeature.client import OpenFeatureClient, _typecheck_flag_value
 from openfeature.evaluation_context import EvaluationContext
 from openfeature.event import EventDetails, ProviderEvent, ProviderEventDetails
-from openfeature.exception import ErrorCode, OpenFeatureError
+from openfeature.exception import (
+    ErrorCode,
+    GeneralError,
+    OpenFeatureError,
+    ProviderFatalError,
+)
 from openfeature.flag_evaluation import FlagResolutionDetails, FlagType, Reason
 from openfeature.hook import Hook
 from openfeature.provider import FeatureProvider, ProviderStatus
 from openfeature.provider._registry import provider_registry
 from openfeature.provider.in_memory_provider import InMemoryFlag, InMemoryProvider
 from openfeature.provider.no_op_provider import NoOpProvider
-from openfeature.transaction_context import ContextVarsTransactionContextPropagator
+from openfeature.transaction_context import (
+    ContextVarsTransactionContextPropagator,
+    NoOpTransactionContextPropagator,
+)
+
+
+def wait_for_mock_call(mock: MagicMock, timeout: float = 1.0) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if mock.call_count:
+            return
+
+        time.sleep(0.01)
 
 
 @pytest.mark.parametrize(
@@ -281,9 +301,10 @@ def test_provider_should_return_error_status_if_failed():
 async def test_should_shortcircuit_if_provider_is_not_ready(
     no_op_provider_client, monkeypatch
 ):
-    # Given
     monkeypatch.setattr(
-        no_op_provider_client, "get_provider_status", lambda: ProviderStatus.NOT_READY
+        provider_registry,
+        "get_provider_status",
+        lambda provider: ProviderStatus.NOT_READY,
     )
     spy_hook = MagicMock(spec=Hook)
     no_op_provider_client.add_hooks([spy_hook])
@@ -311,9 +332,10 @@ async def test_should_shortcircuit_if_provider_is_not_ready(
 async def test_should_shortcircuit_if_provider_is_in_irrecoverable_error_state(
     no_op_provider_client, monkeypatch
 ):
-    # Given
     monkeypatch.setattr(
-        no_op_provider_client, "get_provider_status", lambda: ProviderStatus.FATAL
+        provider_registry,
+        "get_provider_status",
+        lambda provider: ProviderStatus.FATAL,
     )
     spy_hook = MagicMock(spec=Hook)
     no_op_provider_client.add_hooks([spy_hook])
@@ -421,6 +443,123 @@ async def test_typecheck_flag_value_general_error():
     assert err.error_message == "Unknown flag type"
 
 
+@pytest.mark.parametrize(
+    "flag_type, flag_value, default_value",
+    [
+        ("integer", True, 1),
+        ("integer", False, 0),
+        ("float", True, 1.0),
+        ("float", False, 0.0),
+        ("boolean", 1, False),
+        ("integer", "1", 0),
+        ("float", 1, 0.0),
+        ("string", True, "fallback"),
+        ("object", True, {}),
+    ],
+)
+@pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
+@pytest.mark.asyncio
+async def test_client_returns_default_on_type_mismatch(
+    flag_type, flag_value, default_value, is_async
+):
+    provider = InMemoryProvider(
+        {"flag": InMemoryFlag("enabled", {"enabled": flag_value})}
+    )
+    api.set_provider_and_wait(provider)
+    client = get_client()
+    spy_hook = MagicMock(spec=Hook)
+    client.add_hooks([spy_hook])
+    suffix = "_async" if is_async else ""
+
+    get_details = getattr(client, f"get_{flag_type}_details{suffix}")
+    details = get_details("flag", default_value)
+    if is_async:
+        details = await details
+
+    assert details.flag_key == "flag"
+    assert details.value == default_value
+    # Equality alone cannot distinguish True from 1 (or False from 0).
+    assert type(details.value) is type(default_value)
+    assert details.reason == Reason.ERROR
+    assert details.error_code == ErrorCode.TYPE_MISMATCH
+    expected_type = (dict, list) if flag_type == "object" else type(default_value)
+    assert (
+        details.error_message
+        == f"Expected type {expected_type} but got {type(flag_value)}"
+    )
+    spy_hook.error.assert_called_once()
+    assert (
+        spy_hook.error.call_args.kwargs["exception"].error_code
+        == ErrorCode.TYPE_MISMATCH
+    )
+    spy_hook.after.assert_not_called()
+    spy_hook.finally_after.assert_called_once()
+    assert spy_hook.finally_after.call_args.kwargs["details"].value == default_value
+    assert type(spy_hook.finally_after.call_args.kwargs["details"].value) is type(
+        default_value
+    )
+
+    get_value = getattr(client, f"get_{flag_type}_value{suffix}")
+    value = get_value("flag", default_value)
+    if is_async:
+        value = await value
+    assert value == default_value
+    assert type(value) is type(default_value)
+
+
+@pytest.mark.parametrize(
+    "flag_type, flag_value, default_value",
+    [
+        ("boolean", True, False),
+        ("boolean", False, True),
+        ("integer", 0, -1),
+        ("integer", 1, -1),
+        ("integer", -1, 0),
+        ("float", 0.0, -1.0),
+        ("float", 1.5, -1.0),
+        ("string", "enabled", "default"),
+        ("object", {"enabled": True}, {}),
+        ("object", [True, 1, "enabled"], []),
+    ],
+)
+@pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
+@pytest.mark.asyncio
+async def test_client_preserves_matching_flag_types(
+    flag_type, flag_value, default_value, is_async
+):
+    provider = InMemoryProvider(
+        {"flag": InMemoryFlag("enabled", {"enabled": flag_value})}
+    )
+    api.set_provider_and_wait(provider)
+    client = get_client()
+    suffix = "_async" if is_async else ""
+
+    get_details = getattr(client, f"get_{flag_type}_details{suffix}")
+    details = get_details("flag", default_value)
+    if is_async:
+        details = await details
+
+    assert details.value == flag_value
+    assert type(details.value) is type(flag_value)
+    assert details.variant == "enabled"
+    assert details.reason == Reason.STATIC
+    assert details.error_code is None
+
+    get_value = getattr(client, f"get_{flag_type}_value{suffix}")
+    value = get_value("flag", default_value)
+    if is_async:
+        value = await value
+    assert value == flag_value
+    assert type(value) is type(flag_value)
+
+
+def test_typecheck_flag_value_accepts_integer_subclasses():
+    class IntegerValue(int):
+        pass
+
+    assert _typecheck_flag_value(IntegerValue(1), FlagType.INTEGER) is None
+
+
 @pytest.mark.asyncio
 async def test_typecheck_flag_value_type_mismatch_error():
     # Given
@@ -467,6 +606,10 @@ def test_provider_events():
 
     # Then
     # NOTE: provider_ready is called immediately after adding the handler
+    wait_for_mock_call(spy.provider_ready)
+    wait_for_mock_call(spy.provider_configuration_changed)
+    wait_for_mock_call(spy.provider_error)
+    wait_for_mock_call(spy.provider_stale)
     spy.provider_ready.assert_called_once()
     spy.provider_configuration_changed.assert_called_once_with(details)
     spy.provider_error.assert_called_once_with(details)
@@ -525,7 +668,23 @@ def test_provider_event_late_binding():
     other_provider.emit_provider_configuration_changed(other_provider_details)
 
     # Then
+    wait_for_mock_call(spy.provider_configuration_changed)
     spy.provider_configuration_changed.assert_called_once_with(details)
+
+
+def test_run_client_handlers_without_registered_handlers_is_noop():
+    provider = NoOpProvider()
+    set_provider(provider)
+    client = get_client("client-without-handlers")
+    details = EventDetails(provider_name=provider.get_metadata().name)
+
+    assert client not in _event_support._client_handlers
+
+    _event_support.run_client_handlers(
+        client, ProviderEvent.PROVIDER_CONFIGURATION_CHANGED, details
+    )
+
+    assert client not in _event_support._client_handlers
 
 
 # Requirement 5.1.4, Requirement 5.1.5
@@ -545,6 +704,7 @@ def test_provider_event_handler_exception():
     )
 
     # Then
+    wait_for_mock_call(spy.provider_error)
     spy.provider_error.assert_called_once_with(
         EventDetails(
             flags_changed=None,
@@ -554,6 +714,76 @@ def test_provider_event_handler_exception():
             provider_name="No-op Provider",
         )
     )
+
+
+def test_provider_event_handler_exception_does_not_stop_subsequent_handlers():
+    # Given
+    provider = NoOpProvider()
+    set_provider(provider)
+
+    raising_handler_called = threading.Event()
+    recording_handler_called = threading.Event()
+
+    raising_handler = MagicMock(side_effect=RuntimeError("handler failed"))
+    recording_handler = MagicMock()
+
+    def raising_handler_wrap(details):
+        try:
+            raising_handler(details)
+        finally:
+            raising_handler_called.set()
+
+    def recording_handler_wrap(details):
+        recording_handler(details)
+        recording_handler_called.set()
+
+    client = get_client()
+    client.add_handler(ProviderEvent.PROVIDER_ERROR, raising_handler_wrap)
+    client.add_handler(ProviderEvent.PROVIDER_ERROR, recording_handler_wrap)
+
+    details = ProviderEventDetails(error_code=ErrorCode.GENERAL, message="some_error")
+    expected_details = EventDetails.from_provider_event_details(
+        provider.get_metadata().name, details
+    )
+
+    # When
+    provider.emit_provider_error(details)
+
+    # Then
+    assert raising_handler_called.wait(timeout=1)
+    assert recording_handler_called.wait(timeout=1)
+    raising_handler.assert_called_once_with(expected_details)
+    recording_handler.assert_called_once_with(expected_details)
+
+
+def test_provider_event_handlers_do_not_block_emitter():
+    # Given
+    provider = NoOpProvider()
+    set_provider(provider)
+
+    handler_started = threading.Event()
+    release_handler = threading.Event()
+    handler_finished = threading.Event()
+
+    def slow_handler(details):
+        handler_started.set()
+        release_handler.wait(timeout=1)
+        handler_finished.set()
+
+    client = get_client()
+    client.add_handler(ProviderEvent.PROVIDER_CONFIGURATION_CHANGED, slow_handler)
+
+    # When
+    start_time = time.perf_counter()
+    provider.emit_provider_configuration_changed(ProviderEventDetails())
+    elapsed = time.perf_counter() - start_time
+
+    # Then
+    assert handler_started.wait(timeout=1)
+    # emit must return well before the handler's blocking wait (1s) would finish
+    assert elapsed < 0.5
+    release_handler.set()
+    assert handler_finished.wait(timeout=1)
 
 
 def test_client_handlers_thread_safety():
@@ -645,6 +875,8 @@ def test_tracking_merges_evaluation_contexts():
     spy_provider = MagicMock(spec=NoOpProvider)
     api.set_provider(spy_provider)
     client = get_client()
+    # the default NoOp propagator stores nothing; this test needs a real one
+    api.set_transaction_context_propagator(ContextVarsTransactionContextPropagator())
     set_evaluation_context(EvaluationContext("id", attributes={"key": "eval_value"}))
     set_transaction_context(
         EvaluationContext("id", attributes={"transaction_attr": "transaction_value"})
@@ -667,3 +899,194 @@ def test_should_noop_if_provider_does_not_support_tracking(monkeypatch):
     set_provider(provider)
     client = get_client()
     client.track(tracking_event_name="test")
+
+
+def test_assert_provider_status_uses_passed_provider_not_current_registry_state():
+    fatal_provider = NoOpProvider()
+    ready_provider = NoOpProvider()
+
+    registry_mock = Mock()
+    registry_mock.get_provider_status.side_effect = lambda p: (
+        ProviderStatus.FATAL if p is fatal_provider else ProviderStatus.READY
+    )
+    registry_mock.get_provider.return_value = ready_provider
+
+    original = client_module.provider_registry
+    client_module.provider_registry = registry_mock
+    try:
+        c = OpenFeatureClient(domain=None, version=None)
+        assert c.provider is ready_provider, (
+            "test setup: self.provider should resolve via the patched registry"
+        )
+
+        err = c._assert_provider_status(fatal_provider)
+        assert isinstance(err, ProviderFatalError), (
+            "status check used self.provider (READY) instead of the captured "
+            "fatal_provider — TOCTOU regression"
+        )
+        registry_mock.get_provider_status.assert_any_call(fatal_provider)
+        assert c._assert_provider_status(ready_provider) is None
+    finally:
+        client_module.provider_registry = original
+
+
+# hook context lifecycle: context accumulated by before hooks is visible
+# to later hooks of every stage, through the real client (see #628)
+@pytest.fixture(autouse=True)
+def _reset_global_context():
+    # earlier tests leak api-level evaluation and transaction context
+    api.set_evaluation_context(EvaluationContext())
+    api.set_transaction_context_propagator(NoOpTransactionContextPropagator())
+
+
+class CapturingHook(Hook):
+    def __init__(self, return_value=None, raise_in_before=False):
+        self.before_context: EvaluationContext | None = None
+        self.after_context: EvaluationContext | None = None
+        self.error_context: EvaluationContext | None = None
+        self.finally_context: EvaluationContext | None = None
+        self._return_value = return_value
+        self._raise_in_before = raise_in_before
+
+    def before(self, hook_context, hints):
+        self.before_context = hook_context.evaluation_context
+        if self._raise_in_before:
+            raise RuntimeError("before hook failure")
+        return self._return_value
+
+    def after(self, hook_context, details, hints):
+        self.after_context = hook_context.evaluation_context
+
+    def error(self, hook_context, exception, hints):
+        self.error_context = hook_context.evaluation_context
+
+    def finally_after(self, hook_context, details, hints):
+        self.finally_context = hook_context.evaluation_context
+
+    @property
+    def received_context(self) -> EvaluationContext | None:
+        return self.before_context
+
+
+class ContextCapturingProvider(NoOpProvider):
+    def __init__(self):
+        self.received_context: EvaluationContext | None = None
+
+    def resolve_boolean_details(self, flag_key, default_value, evaluation_context):
+        self.received_context = evaluation_context
+        return super().resolve_boolean_details(
+            flag_key, default_value, evaluation_context
+        )
+
+
+class FailingProvider(NoOpProvider):
+    def resolve_boolean_details(self, flag_key, default_value, evaluation_context):
+        raise GeneralError("provider resolution failure")
+
+
+@pytest.mark.asyncio
+async def test_async_third_before_hook_receives_accumulated_context():
+    # Given
+    set_provider_and_wait(NoOpProvider())
+    client = get_client()
+
+    hook_a = CapturingHook(return_value=EvaluationContext(attributes={"from_a": "A"}))
+    hook_b = CapturingHook(return_value=EvaluationContext(attributes={"from_b": "B"}))
+    hook_c = CapturingHook(return_value=None)
+    client.add_hooks([hook_a, hook_b, hook_c])
+
+    # When
+    await client.get_boolean_value_async(flag_key="test-flag", default_value=False)
+
+    # Then
+    assert hook_b.received_context.attributes.get("from_a") == "A", (
+        "Hook B did not receive the evaluation context returned by Hook A (async path)"
+    )
+    assert hook_c.received_context.attributes.get("from_a") == "A", (
+        "Hook C did not receive Hook A's context (async path)"
+    )
+    assert hook_c.received_context.attributes.get("from_b") == "B", (
+        "Hook C did not receive Hook B's context (async path)"
+    )
+
+
+def test_lifecycle_hooks_receive_accumulated_context_on_success():
+    # Given
+    provider = ContextCapturingProvider()
+    set_provider_and_wait(provider)
+    client = get_client()
+
+    hook_a = CapturingHook(return_value=EvaluationContext(attributes={"from_a": "A"}))
+    hook_b = CapturingHook(return_value=EvaluationContext(attributes={"from_b": "B"}))
+    client.add_hooks([hook_a, hook_b])
+
+    # When
+    client.get_boolean_value(
+        flag_key="test-flag",
+        default_value=False,
+        evaluation_context=EvaluationContext(attributes={"initial": "present"}),
+    )
+
+    # Then
+    expected = {"initial": "present", "from_a": "A", "from_b": "B"}
+    assert provider.received_context is not None
+    assert provider.received_context.attributes == expected
+    for hook in (hook_a, hook_b):
+        assert hook.after_context is not None
+        assert hook.after_context.attributes == expected
+        assert hook.finally_context is not None
+        assert hook.finally_context.attributes == expected
+
+
+def test_lifecycle_hooks_receive_accumulated_context_on_before_failure():
+    # Given
+    set_provider_and_wait(NoOpProvider())
+    client = get_client()
+
+    hook_a = CapturingHook(return_value=EvaluationContext(attributes={"from_a": "A"}))
+    hook_b = CapturingHook(raise_in_before=True)
+    hook_c = CapturingHook(return_value=None)
+    client.add_hooks([hook_a, hook_b, hook_c])
+
+    # When
+    res = client.get_boolean_value(
+        flag_key="test-flag",
+        default_value=False,
+        evaluation_context=EvaluationContext(attributes={"initial": "present"}),
+    )
+
+    # Then
+    expected = {"initial": "present", "from_a": "A"}
+    assert res is False
+    assert hook_c.before_context is None
+    for hook in (hook_a, hook_b, hook_c):
+        assert hook.error_context is not None
+        assert hook.error_context.attributes == expected
+        assert hook.finally_context is not None
+        assert hook.finally_context.attributes == expected
+
+
+def test_lifecycle_hooks_receive_accumulated_context_on_provider_failure():
+    # Given
+    set_provider_and_wait(FailingProvider())
+    client = get_client()
+
+    hook_a = CapturingHook(return_value=EvaluationContext(attributes={"from_a": "A"}))
+    hook_b = CapturingHook(return_value=EvaluationContext(attributes={"from_b": "B"}))
+    client.add_hooks([hook_a, hook_b])
+
+    # When
+    details = client.get_boolean_details(
+        flag_key="test-flag",
+        default_value=False,
+        evaluation_context=EvaluationContext(attributes={"initial": "present"}),
+    )
+
+    # Then
+    expected = {"initial": "present", "from_a": "A", "from_b": "B"}
+    assert details.reason == Reason.ERROR
+    for hook in (hook_a, hook_b):
+        assert hook.error_context is not None
+        assert hook.error_context.attributes == expected
+        assert hook.finally_context is not None
+        assert hook.finally_context.attributes == expected

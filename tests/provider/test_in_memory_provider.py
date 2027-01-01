@@ -1,8 +1,10 @@
 from numbers import Number
+from unittest.mock import MagicMock
 
 import pytest
 
 from openfeature.evaluation_context import EvaluationContext
+from openfeature.event import ProviderEvent
 from openfeature.exception import ErrorCode
 from openfeature.flag_evaluation import FlagResolutionDetails, Reason
 from openfeature.provider.in_memory_provider import (
@@ -92,6 +94,51 @@ async def test_should_resolve_boolean_flag_from_in_memory():
         assert flag.value is True
         assert isinstance(flag.value, bool)
         assert flag.variant == "true"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "flag_type, configured_value, default_value",
+    [
+        ("boolean", True, False),
+        ("string", "configured", "fallback"),
+        ("integer", 100, 0),
+        ("float", 10.23, 0.0),
+        ("object", {"configured": True}, {}),
+        ("object", ["configured"], []),
+    ],
+    ids=["boolean", "string", "integer", "float", "mapping", "list"],
+)
+@pytest.mark.parametrize("with_evaluator", [False, True])
+async def test_should_return_default_for_disabled_flag(
+    flag_type, configured_value, default_value, with_evaluator
+):
+    context_evaluator = MagicMock()
+    provider = InMemoryProvider(
+        {
+            "Key": InMemoryFlag(
+                "configured",
+                {"configured": configured_value},
+                state=InMemoryFlag.State.DISABLED,
+                context_evaluator=context_evaluator if with_evaluator else None,
+            )
+        }
+    )
+
+    resolve = getattr(provider, f"resolve_{flag_type}_details")
+    resolve_async = getattr(provider, f"resolve_{flag_type}_details_async")
+    flag_sync = resolve(flag_key="Key", default_value=default_value)
+    flag_async = await resolve_async(flag_key="Key", default_value=default_value)
+
+    assert flag_sync == flag_async
+    for flag in (flag_sync, flag_async):
+        assert flag.value == default_value
+        assert type(flag.value) is type(default_value)
+        assert flag.reason == Reason.DISABLED
+        assert flag.variant is None
+        assert flag.error_code is None
+        assert flag.error_message is None
+    context_evaluator.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -218,3 +265,54 @@ def test_should_track_event():
             value=1, details={"key": "value"}, eval_context_attributes={"key": "value"}
         )
     }
+
+
+def test_update_flags_replaces_all_flags_and_copies_input():
+    old_flag = InMemoryFlag("old", {"old": True})
+    new_flag = InMemoryFlag("new", {"new": False})
+    provider = InMemoryProvider({"old-key": old_flag})
+
+    provider.update_flags({"new-key": new_flag})
+
+    assert provider.flag("old-key") is None
+    assert provider.flag("new-key") is new_flag
+
+
+def test_update_flags_emits_configuration_changed_for_old_and_new_keys():
+    provider = InMemoryProvider({"old-key": InMemoryFlag("old", {"old": True})})
+    provider._on_emit = MagicMock()
+
+    provider.update_flags({"new-key": InMemoryFlag("new", {"new": False})})
+
+    provider._on_emit.assert_called_once()
+    emitted_provider, event, details = provider._on_emit.call_args.args
+    assert emitted_provider is provider
+    assert event == ProviderEvent.PROVIDER_CONFIGURATION_CHANGED
+    assert details.flags_changed == ["new-key", "old-key"]
+    assert details.message == "flag configuration changed"
+
+
+def test_update_flag_adds_and_replaces_a_flag():
+    original_flag = InMemoryFlag("original", {"original": True})
+    replacement_flag = InMemoryFlag("replacement", {"replacement": False})
+    provider = InMemoryProvider({})
+
+    provider.update_flag("key", original_flag)
+    assert provider.flag("key") is original_flag
+
+    provider.update_flag("key", replacement_flag)
+    assert provider.flag("key") is replacement_flag
+
+
+def test_update_flag_emits_configuration_changed_for_updated_key():
+    provider = InMemoryProvider({})
+    provider._on_emit = MagicMock()
+
+    provider.update_flag("key", InMemoryFlag("default", {"default": True}))
+
+    provider._on_emit.assert_called_once()
+    emitted_provider, event, details = provider._on_emit.call_args.args
+    assert emitted_provider is provider
+    assert event == ProviderEvent.PROVIDER_CONFIGURATION_CHANGED
+    assert details.flags_changed == ["key"]
+    assert details.message == "flag configuration changed"
