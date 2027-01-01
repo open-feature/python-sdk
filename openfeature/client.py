@@ -434,6 +434,9 @@ class OpenFeatureClient:
         client_metadata = self.get_metadata()
         provider_metadata = provider.get_metadata()
 
+        with self._hooks_lock:
+            client_hooks = self.hooks.copy()
+
         # Hooks need to be handled in different orders at different stages
         # in the flag evaluation
         # before: API, Client, Invocation, Provider
@@ -452,7 +455,7 @@ class OpenFeatureClient:
             )
             for hook in chain(
                 get_hooks(),
-                self.hooks,
+                client_hooks,
                 evaluation_hooks,
                 provider.get_provider_hooks(),
             )

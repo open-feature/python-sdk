@@ -28,6 +28,7 @@ from openfeature.provider._registry import provider_registry
 from openfeature.provider.no_op_provider import NoOpProvider
 from openfeature.transaction_context import (
     ContextVarsTransactionContextPropagator,
+    clear_transaction_context_propagator,
     get_transaction_context,
     set_transaction_context_propagator,
 )
@@ -514,3 +515,157 @@ def test_set_provider_swallows_error_and_emits_provider_error_event():
     # Then: error event fired, exception was not propagated
     assert error_fired.wait(timeout=2), "PROVIDER_ERROR event was never fired"
     spy.on_error.assert_called_once()
+
+
+def test_get_hooks_returns_snapshot_copy():
+    clear_hooks()
+    hook = MagicMock(spec=Hook)
+    add_hooks([hook])
+
+    returned_hooks = get_hooks()
+    returned_hooks.clear()
+
+    assert get_hooks() == [hook]
+    clear_hooks()
+
+
+def test_immediate_handler_snapshots_provider_status_and_metadata(monkeypatch):
+    first_provider = MagicMock(spec=FeatureProvider)
+    first_provider.get_metadata.return_value = Metadata(name="first-provider")
+    second_provider = MagicMock(spec=FeatureProvider)
+    second_provider.get_metadata.return_value = Metadata(name="second-provider")
+
+    client = get_client("snapshot-domain")
+    calls = 0
+
+    def flip_provider():
+        nonlocal calls
+        calls += 1
+        return first_provider if calls == 1 else second_provider
+
+    monkeypatch.setattr(
+        type(client),
+        "provider",
+        property(lambda self: flip_provider()),
+    )
+    monkeypatch.setattr(
+        provider_registry,
+        "get_provider_status",
+        lambda p: (
+            ProviderStatus.READY if p is first_provider else ProviderStatus.NOT_READY
+        ),
+    )
+
+    fired = threading.Event()
+    received: list[EventDetails] = []
+
+    def handler(details: EventDetails):
+        received.append(details)
+        fired.set()
+
+    client.add_handler(ProviderEvent.PROVIDER_READY, handler)
+    assert fired.wait(timeout=2)
+    assert received == [EventDetails(provider_name="first-provider")]
+    client.remove_handler(ProviderEvent.PROVIDER_READY, handler)
+
+
+def test_concurrent_global_hooks_and_context_updates():
+    clear_hooks()
+    original_context = get_evaluation_context()
+    errors: list[Exception] = []
+
+    def hook_worker(idx: int):
+        try:
+            for _ in range(50):
+                add_hooks([MagicMock(spec=Hook)])
+                _ = get_hooks()
+        except Exception as exc:  # pragma: no cover - test failure diagnostic
+            errors.append(exc)
+
+    def context_worker(idx: int):
+        try:
+            for step in range(50):
+                set_evaluation_context(EvaluationContext(f"key-{idx}-{step}"))
+                ctx = get_evaluation_context()
+                assert isinstance(ctx, EvaluationContext)
+                set_transaction_context_propagator(
+                    ContextVarsTransactionContextPropagator()
+                )
+                assert isinstance(get_transaction_context(), EvaluationContext)
+        except Exception as exc:  # pragma: no cover - test failure diagnostic
+            errors.append(exc)
+
+    threads = [
+        *(threading.Thread(target=hook_worker, args=(i,)) for i in range(4)),
+        *(threading.Thread(target=context_worker, args=(i,)) for i in range(4)),
+    ]
+    try:
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+        assert len(get_hooks()) == 200
+        assert not errors
+    finally:
+        clear_hooks()
+        set_evaluation_context(original_context)
+        clear_transaction_context_propagator()
+
+
+def test_overlapping_handler_registration_and_dispatch_delivers_ready_once():
+    for _ in range(50):
+        provider = MagicMock(spec=FeatureProvider)
+        provider.get_metadata.return_value = Metadata(name="overlap-provider")
+        init_started = threading.Event()
+        release_init = threading.Event()
+
+        def init(ctx, started=init_started, release=release_init):
+            started.set()
+            release.wait(timeout=2)
+
+        provider.initialize.side_effect = init
+        set_provider(provider)
+        assert init_started.wait(timeout=2)
+
+        client = get_client()
+        calls: list[EventDetails] = []
+        done = threading.Event()
+
+        def handler(details: EventDetails, recorded=calls, event=done):
+            recorded.append(details)
+            event.set()
+
+        reg_thread = threading.Thread(
+            target=client.add_handler,
+            args=(ProviderEvent.PROVIDER_READY, handler),
+        )
+        release_init.set()
+        reg_thread.start()
+        reg_thread.join(timeout=2)
+        assert done.wait(timeout=2)
+        time.sleep(0.02)
+        assert len(calls) == 1
+        client.remove_handler(ProviderEvent.PROVIDER_READY, handler)
+        clear_providers()
+
+
+def test_dispatch_updates_status_even_if_get_metadata_raises():
+    provider = MagicMock(spec=FeatureProvider)
+    provider.get_metadata.return_value = Metadata(name="flaky-metadata-provider")
+    set_provider_and_wait(provider)
+    assert provider_registry.get_provider_status(provider) == ProviderStatus.READY
+
+    client = get_client()
+    client.add_handler(ProviderEvent.PROVIDER_ERROR, lambda _: None)
+    provider.get_metadata.side_effect = RuntimeError("metadata unavailable")
+
+    with pytest.raises(RuntimeError, match="metadata unavailable"):
+        provider_registry.dispatch_event(
+            provider,
+            ProviderEvent.PROVIDER_ERROR,
+            ProviderEventDetails(error_code=ErrorCode.PROVIDER_FATAL),
+        )
+
+    assert provider_registry.get_provider_status(provider) == ProviderStatus.FATAL
+    clear_providers()

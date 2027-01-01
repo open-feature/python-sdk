@@ -39,7 +39,8 @@ def clear_transaction_context_propagator() -> None:
 
 
 def get_transaction_context() -> EvaluationContext:
-    propagator = _evaluation_transaction_context_propagator
+    with _propagator_lock:
+        propagator = _evaluation_transaction_context_propagator
     return propagator.get_transaction_context()
 
 

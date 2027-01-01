@@ -222,8 +222,14 @@ class ProviderRegistry:
         event: ProviderEvent,
         details: ProviderEventDetails,
     ) -> None:
-        self._update_provider_status(provider, event, details)
-        run_handlers_for_provider(provider, event, details)
+        run_handlers_for_provider(
+            provider,
+            event,
+            details,
+            before_snapshot=lambda: self._update_provider_status(
+                provider, event, details
+            ),
+        )
 
     def _update_provider_status(
         self,

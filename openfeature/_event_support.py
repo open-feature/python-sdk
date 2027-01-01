@@ -4,6 +4,7 @@ import atexit
 import threading
 import typing
 from collections import defaultdict
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from logging import getLogger
 
@@ -22,6 +23,8 @@ if typing.TYPE_CHECKING:
 logger = getLogger("openfeature")
 _event_executor = ThreadPoolExecutor(thread_name_prefix="openfeature-event-handler")
 atexit.register(_event_executor.shutdown, wait=True)
+
+_dispatch_lock = threading.RLock()
 
 _global_lock = threading.RLock()
 _global_handlers: dict[ProviderEvent, list[EventHandler]] = defaultdict(list)
@@ -57,11 +60,17 @@ def run_global_handlers(event: ProviderEvent, details: EventDetails) -> None:
 def add_client_handler(
     client: OpenFeatureClient, event: ProviderEvent, handler: EventHandler
 ) -> None:
-    with _client_lock:
-        handlers = _client_handlers[client][event]
-        handlers.append(handler)
+    with _dispatch_lock:
+        with _client_lock:
+            handlers = _client_handlers[client][event]
+            handlers.append(handler)
+        immediate_provider = _get_immediate_provider(client, event)
 
-    _run_immediate_handler(client, event, handler)
+    if immediate_provider is not None:
+        _submit_handler(
+            handler,
+            EventDetails(provider_name=immediate_provider.get_metadata().name),
+        )
 
 
 def remove_client_handler(
@@ -73,12 +82,18 @@ def remove_client_handler(
 
 
 def add_global_handler(event: ProviderEvent, handler: EventHandler) -> None:
-    with _global_lock:
-        _global_handlers[event].append(handler)
-
     from openfeature.api import get_client  # noqa: PLC0415
 
-    _run_immediate_handler(get_client(), event, handler)
+    with _dispatch_lock:
+        with _global_lock:
+            _global_handlers[event].append(handler)
+        immediate_provider = _get_immediate_provider(get_client(), event)
+
+    if immediate_provider is not None:
+        _submit_handler(
+            handler,
+            EventDetails(provider_name=immediate_provider.get_metadata().name),
+        )
 
 
 def remove_global_handler(event: ProviderEvent, handler: EventHandler) -> None:
@@ -90,35 +105,51 @@ def run_handlers_for_provider(
     provider: FeatureProvider,
     event: ProviderEvent,
     provider_details: ProviderEventDetails,
+    before_snapshot: Callable[[], None] | None = None,
 ) -> None:
+    with _dispatch_lock:
+        if before_snapshot is not None:
+            before_snapshot()
+        with _global_lock:
+            global_handlers = tuple(_global_handlers.get(event, ()))
+        with _client_lock:
+            clients = tuple(
+                client for client in _client_handlers if client.provider == provider
+            )
+            client_handler_batches = tuple(
+                tuple(_client_handlers[client].get(event, ())) for client in clients
+            )
+
+    if not global_handlers and not any(client_handler_batches):
+        return
+
     details = EventDetails.from_provider_event_details(
         provider.get_metadata().name, provider_details
     )
-    # run the global handlers
-    run_global_handlers(event, details)
-    # run the handlers for clients associated to this provider
-    with _client_lock:
-        clients = tuple(
-            client for client in _client_handlers if client.provider == provider
-        )
-
-    for client in clients:
-        run_client_handlers(client, event, details)
+    for handler in global_handlers:
+        _submit_handler(handler, details)
+    for handlers in client_handler_batches:
+        for handler in handlers:
+            _submit_handler(handler, details)
 
 
-def _run_immediate_handler(
-    client: OpenFeatureClient, event: ProviderEvent, handler: EventHandler
-) -> None:
+def _get_immediate_provider(
+    client: OpenFeatureClient, event: ProviderEvent
+) -> FeatureProvider | None:
+    from openfeature.provider._registry import provider_registry  # noqa: PLC0415
+
     status_to_event = {
         ProviderStatus.READY: ProviderEvent.PROVIDER_READY,
         ProviderStatus.ERROR: ProviderEvent.PROVIDER_ERROR,
         ProviderStatus.FATAL: ProviderEvent.PROVIDER_ERROR,
         ProviderStatus.STALE: ProviderEvent.PROVIDER_STALE,
     }
-    if event == status_to_event.get(client.get_provider_status()):
-        _submit_handler(
-            handler, EventDetails(provider_name=client.provider.get_metadata().name)
-        )
+    # Snapshot provider once so status and metadata come from the same instance.
+    provider = client.provider
+    status = provider_registry.get_provider_status(provider)
+    if event == status_to_event.get(status):
+        return provider
+    return None
 
 
 def _submit_handler(handler: EventHandler, details: EventDetails) -> None:
@@ -133,7 +164,6 @@ def _run_handler(handler: EventHandler, details: EventDetails) -> None:
 
 
 def clear() -> None:
-    with _global_lock:
+    with _global_lock, _client_lock:
         _global_handlers.clear()
-    with _client_lock:
         _client_handlers.clear()

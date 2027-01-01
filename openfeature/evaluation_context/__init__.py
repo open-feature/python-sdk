@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import threading
 import typing
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -42,14 +43,16 @@ class EvaluationContext:
 
 
 def get_evaluation_context() -> EvaluationContext:
-    return _evaluation_context
+    with _evaluation_context_lock:
+        return _evaluation_context
 
 
 def set_evaluation_context(evaluation_context: EvaluationContext) -> None:
     global _evaluation_context
     if evaluation_context is None:
         raise GeneralError(error_message="No api level evaluation context")
-    _evaluation_context = evaluation_context
+    with _evaluation_context_lock:
+        _evaluation_context = evaluation_context
 
 
 def clear_evaluation_context() -> None:
@@ -58,3 +61,4 @@ def clear_evaluation_context() -> None:
 
 # need to be at the bottom, because of the definition order
 _evaluation_context = EvaluationContext()
+_evaluation_context_lock = threading.RLock()
