@@ -1,4 +1,5 @@
 import threading
+from logging import getLogger
 
 from openfeature._event_support import run_handlers_for_provider
 from openfeature.evaluation_context import EvaluationContext, get_evaluation_context
@@ -9,6 +10,8 @@ from openfeature.event import (
 from openfeature.exception import ErrorCode, GeneralError, OpenFeatureError
 from openfeature.provider import FeatureProvider, ProviderStatus
 from openfeature.provider.no_op_provider import NoOpProvider
+
+logger = getLogger("openfeature")
 
 
 class ProviderRegistry:
@@ -169,6 +172,11 @@ class ProviderRegistry:
             if raise_on_error:
                 raise
 
+    def _is_registered(self, provider: FeatureProvider) -> bool:
+        return (
+            provider is self._default_provider or provider in self._providers.values()
+        )
+
     def _shutdown_if_unused(self, provider: FeatureProvider) -> None:
         # only shut down if no longer referenced. shutdown runs on a daemon
         # thread so a hanging shutdown() cannot block the caller.
@@ -192,25 +200,29 @@ class ProviderRegistry:
         try:
             if hasattr(provider, "shutdown"):
                 provider.shutdown()
-            # if provider is being re-registered, leave its status and event wiring intact
-            if abort_if_re_registered:
-                with self._lock:
-                    if (
-                        provider is self._default_provider
-                        or provider in self._providers.values()
-                    ):
-                        return
             with self._lock:
+                # if provider is being re-registered, leave its status and event wiring intact
+                if abort_if_re_registered and self._is_registered(provider):
+                    return
                 self._provider_status.pop(provider, None)
         except Exception as err:
-            self.dispatch_event(
-                provider,
-                ProviderEvent.PROVIDER_ERROR,
-                ProviderEventDetails(
-                    message=f"Provider shutdown failed: {err}",
-                    error_code=ErrorCode.PROVIDER_FATAL,
-                ),
+            details = ProviderEventDetails(
+                message=f"Provider shutdown failed: {err}",
+                error_code=ErrorCode.PROVIDER_FATAL,
             )
+            with self._lock:
+                # same as above, the failed shutdown must not affect the new registration
+                re_registered = abort_if_re_registered and self._is_registered(provider)
+                if not re_registered:
+                    self._update_provider_status(
+                        provider, ProviderEvent.PROVIDER_ERROR, details
+                    )
+            if re_registered:
+                logger.warning(
+                    "Shutdown of a re-registered provider failed", exc_info=True
+                )
+                return
+            run_handlers_for_provider(provider, ProviderEvent.PROVIDER_ERROR, details)
         provider.detach()
 
     def get_provider_status(self, provider: FeatureProvider) -> ProviderStatus:
