@@ -38,8 +38,14 @@ class ProviderRegistry:
         with self._lock:
             old_provider = self._providers.get(domain)
             self._providers[domain] = provider
+            # re-setting the domain's current provider only skips initialization while
+            # it is active, so that a failed initialization can be retried.
             already_bound = (
-                provider is old_provider
+                (
+                    provider is old_provider
+                    and self._provider_status.get(provider)
+                    in (ProviderStatus.READY, ProviderStatus.STALE)
+                )
                 or provider is self._default_provider
                 or any(p is provider for d, p in self._providers.items() if d != domain)
             )

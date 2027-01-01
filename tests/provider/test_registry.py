@@ -91,6 +91,23 @@ def test_registering_same_provider_for_same_domain_only_initializes_once():
     assert registry.get_provider_status(provider) == ProviderStatus.READY
 
 
+def test_setting_same_provider_for_same_domain_retries_failed_initialization():
+    """Test that a provider that failed to initialize is initialized again when it is set again."""
+
+    registry = ProviderRegistry()
+    provider = Mock()
+    provider.initialize.side_effect = [GeneralError("not reachable"), None]
+
+    with pytest.raises(GeneralError):
+        registry.set_provider("domain", provider, wait_for_init=True)
+    assert registry.get_provider_status(provider) == ProviderStatus.ERROR
+
+    registry.set_provider("domain", provider, wait_for_init=True)
+
+    assert provider.initialize.call_count == 2
+    assert registry.get_provider_status(provider) == ProviderStatus.READY
+
+
 def test_setting_default_provider_requires_provider():
     registry = ProviderRegistry()
 
