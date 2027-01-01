@@ -413,6 +413,39 @@ async def test_should_run_error_hooks_if_provider_returns_resolution_with_error_
 
 
 @pytest.mark.asyncio
+async def test_should_return_default_value_if_provider_returns_resolution_with_error_code():
+    # Given
+    spy_hook = MagicMock(spec=Hook)
+    provider = MagicMock(spec=FeatureProvider)
+    provider.get_provider_hooks.return_value = []
+    mock_resolution = FlagResolutionDetails(
+        value=True,
+        reason=Reason.ERROR,
+        error_code=ErrorCode.PROVIDER_FATAL,
+        error_message="This is an error message",
+    )
+    provider.resolve_boolean_details.return_value = mock_resolution
+    provider.resolve_boolean_details_async.return_value = mock_resolution
+    set_provider(provider)
+    client = get_client()
+    client.add_hooks([spy_hook])
+    # When
+    flag_details_sync = client.get_boolean_details(flag_key="Key", default_value=False)
+    flag_details_async = await client.get_boolean_details_async(
+        flag_key="Key", default_value=False
+    )
+    # Then
+    for flag_details in [flag_details_sync, flag_details_async]:
+        assert flag_details.value is False
+        assert flag_details.reason == Reason.ERROR
+        assert flag_details.error_code == ErrorCode.PROVIDER_FATAL
+    assert spy_hook.error.call_count == 2
+    assert spy_hook.finally_after.call_count == 2
+    for call in spy_hook.finally_after.call_args_list:
+        assert call.kwargs["details"].value is False
+
+
+@pytest.mark.asyncio
 async def test_client_type_mismatch_exceptions():
     # Given
     client = get_client()
