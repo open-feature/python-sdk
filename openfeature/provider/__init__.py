@@ -126,6 +126,18 @@ class FeatureProvider(typing.Protocol):  # pragma: no cover
 
 
 class AbstractProvider(FeatureProvider):
+    """Base class for OpenFeature providers.
+
+    Attributes:
+        emits_lifecycle_events: Opt-in flag indicating that this provider emits
+            its own lifecycle events (``PROVIDER_READY``, ``PROVIDER_ERROR``)
+            during ``initialize()``. When ``False`` (default for backwards
+            compatibility), the SDK falls back to synthesizing those events
+            after ``initialize()`` completes (deprecated per spec v0.9.0).
+    """
+
+    emits_lifecycle_events: bool = False
+
     def __init__(self, *args: typing.Any, **kwargs: typing.Any) -> None:
         # this makes sure to invoke the parent of `FeatureProvider` -> `object`
         super(FeatureProvider, self).__init__(*args, **kwargs)
