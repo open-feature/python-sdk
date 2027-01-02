@@ -1,11 +1,20 @@
 import json
 import logging
-from dataclasses import asdict
+from collections.abc import Mapping
+from dataclasses import fields, is_dataclass
 
 from openfeature.evaluation_context import EvaluationContext
 from openfeature.exception import ErrorCode, OpenFeatureError
 from openfeature.flag_evaluation import FlagEvaluationDetails, FlagValueType
 from openfeature.hook import Hook, HookContext, HookHints
+
+
+def _json_default(obj: object) -> object:
+    if isinstance(obj, Mapping):
+        return dict(obj)
+    if is_dataclass(obj) and not isinstance(obj, type):
+        return {field.name: getattr(obj, field.name) for field in fields(obj)}
+    return str(obj)
 
 
 class LoggingHook(Hook):
@@ -31,8 +40,11 @@ class LoggingHook(Hook):
         }
         if self.include_evaluation_context:
             args["evaluation_context"] = json.dumps(
-                asdict(hook_context.evaluation_context),
-                default=str,
+                {
+                    "targeting_key": hook_context.evaluation_context.targeting_key,
+                    "attributes": hook_context.evaluation_context.attributes,
+                },
+                default=_json_default,
             )
         return args
 
