@@ -1,12 +1,16 @@
+import json
+from types import MappingProxyType
 from unittest.mock import MagicMock
 
 import pytest
 
-from openfeature.client import ClientMetadata
+from openfeature.client import ClientMetadata, OpenFeatureClient
 from openfeature.evaluation_context import EvaluationContext
 from openfeature.exception import ErrorCode, FlagNotFoundError
 from openfeature.flag_evaluation import FlagEvaluationDetails, FlagType
 from openfeature.hook.logging_hook import HookContext, LoggingHook
+from openfeature.provider._registry import provider_registry
+from openfeature.provider.in_memory_provider import InMemoryFlag, InMemoryProvider
 from openfeature.provider.metadata import Metadata
 
 
@@ -195,3 +199,69 @@ def test_error_calls_error_log_with_evaluation_context(hook_context):
             "error_message": "something went wrong",
         },
     )
+
+
+def test_build_args_serializes_mapping_proxy_and_non_copyable_attributes():
+    class NonCopyable:
+        def __deepcopy__(self, memo):
+            raise TypeError("cannot deepcopy")
+
+        def __str__(self) -> str:
+            return "non-copyable-value"
+
+    hook = LoggingHook(include_evaluation_context=True)
+    ctx = HookContext(
+        flag_key="my-flag",
+        flag_type=FlagType.BOOLEAN,
+        default_value=False,
+        evaluation_context=EvaluationContext(
+            "user-1",
+            MappingProxyType(
+                {
+                    "env": "prod",
+                    "nested": MappingProxyType({"tier": "gold"}),
+                    "obj": NonCopyable(),
+                }
+            ),
+        ),
+        client_metadata=ClientMetadata(domain="my-domain"),
+        provider_metadata=Metadata(name="my-provider"),
+    )
+
+    result = hook._build_args(ctx, "before")
+    assert json.loads(result["evaluation_context"]) == {
+        "targeting_key": "user-1",
+        "attributes": {
+            "env": "prod",
+            "nested": {"tier": "gold"},
+            "obj": "non-copyable-value",
+        },
+    }
+
+
+def test_logging_hook_does_not_abort_evaluation_with_mapping_proxy_context():
+    provider = InMemoryProvider(
+        {"my-flag": InMemoryFlag("on", {"on": True, "off": False})}
+    )
+    provider_registry.set_provider("logging-hook-domain", provider, wait_for_init=True)
+    try:
+        mock_logger = MagicMock()
+        client = OpenFeatureClient(
+            domain="logging-hook-domain",
+            version=None,
+            hooks=[LoggingHook(include_evaluation_context=True, logger=mock_logger)],
+        )
+        details = client.get_boolean_details(
+            "my-flag",
+            False,
+            EvaluationContext(
+                "user-1",
+                MappingProxyType({"nested": MappingProxyType({"env": "prod"})}),
+            ),
+        )
+        assert details.value is True
+        assert details.error_code is None
+        assert mock_logger.debug.call_count == 2
+        assert mock_logger.error.call_count == 0
+    finally:
+        provider_registry.clear_providers()
